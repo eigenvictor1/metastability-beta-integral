@@ -1,4 +1,6 @@
 {
+  "meta_lambda": -0.06,
+  "meta_lambda_low": -0.08,
   "defaults": {
     "scan": {
       "y": {"linspace": [0.0, 1.0, 26]},

@@ -46,6 +46,130 @@ scan; with more, each core takes whole models. A long scan logs its progress eve
 From Python: `examples/scripted_scan.py` analyses one model, and
 `examples/generated_models.py` generates models from a rule and runs them like a file.
 
+### Two-loop metastability contour
+
+```powershell
+higgsflow metastability models\mixed.json --workers 4
+higgsflow metastability models\mixed.json --only N Sigma
+```
+
+The command overlays the lines where the lowest Higgs quartic reaches `-0.08` for
+all models in the file. The combined plot is saved to `results/<study>/metastability.pdf`.
+Use `--only` to select one or more models by label. A single-model plot is saved to
+`results/<study>/metastability-<model>.pdf`. An overlay of a subset is saved to
+`results/<study>/metastability-selected.pdf`. Use `--out` for a different plot
+path and `--level` for a different quartic.
+The model's scan must vary `M` and one new Yukawa or linked combination. The
+positive values of that Yukawa parameter must give an increasing trace norm,
+which is the fourth root of the new-Yukawa quartic trace at `M`.
+
+The command uses the native two-loop beta functions and the model's matching settings.
+It checks interior minima, thresholds and the UV endpoint set by `numerics.mu_max`.
+Points along the contour must reach that endpoint perturbatively. The scan grid
+locates candidate branches, which are then refined by solving the RGEs at new
+points. Increase the grid resolution if a narrow branch is missed.
+
+From Python, call `higgsflow.output.metastability.plot_metastability(spec, path)`
+with one `RunSpec`. It returns the connected curves with masses in GeV, Yukawa
+coordinates in the trace norm, and `aux = log10(mu_* / GeV)`.
+
+### Gauge running and two-loop Yukawa bands
+
+```powershell
+higgsflow gauge-running models\portal-coupled.json --M 1e3
+higgsflow gauge-running models\portal-coupled.json --M 1e3 --y-points 61
+higgsflow gauge-running models\portal-coupled.json --no-two-loop
+```
+
+This command writes **one combined figure**, `gauge-running.pdf` and
+`gauge-running.png`, to `results/<run>/gauge-running/`. Its three panels show
+g1, g2, and g3 for every model. Each model keeps the same colour across all panels.
+Leptons use cool colours and quarks use warm colours; related singlets, doublets,
+and triplets have similar shades. The SM stays grey.
+The horizontal legend is aligned to the upper right in a dedicated header above the panels.
+The SM entry is vertically centred beside the explicitly titled Exotic leptons and Exotic
+quarks groups. LaTeX model names follow Table 2, with at most two rows per group and
+left-aligned group headings. Typography, palette, axes,
+line widths, and legend styling follow the running-lambda plots. Both axes are
+logarithmic; the scale axis uses `10^n` labels and the coupling axes use decimal labels.
+Stripe groups are determined independently for each gauge coupling by exact
+one-loop equality (boundary values and rational beta coefficients at every threshold).
+Each overlap group is drawn as one continuous line following the mean of its active
+two-loop y=0 trajectories, with alternating 12-point-long colour segments. Its callout
+lists all group members in their model colours on a single line. Single-model curves
+also have callouts. Semitransparent label backgrounds keep the underlying plot visible;
+placement minimizes curve crossings and forbids crossing callout arrows and label/curve
+overlap. Labels use one line and a translucent white background without a frame;
+arrows have opaque strokes and at least 18 points of visible length. SM appears first
+in its overlap group and its label stays below the SM curve. All curve and arrow strokes
+are opaque; transparency is confined to filled bands and label backgrounds.
+The larger callout, axis and legend fonts and taller panels suit inclusion at manuscript text width.
+Individual trajectories remain in the
+CSV data, and the filled bands still cover the full Yukawa scans. Below a model's first mass threshold,
+only the SM is shown. Its dashed curve and dashed legend key are drawn above the other curves.
+Per-model CSV files and `summary.json` retain the inputs
+and stopping scales. Use `--out <folder>` to change the destination
+and `--points 1000` to change the scale grid. Existing outputs are backed up.
+The combined PDF opens automatically in the system viewer after the command finishes;
+add `--no-open` to save them without opening them. Computation uses the same
+model headers, progress bar with time remaining, and completion messages as `run`.
+Each plot shows the three gauge couplings at **two loops with y(M)=0**, with
+a semitransparent band obtained by varying the new Yukawa boundary value from **0 to
+sqrt(4*pi)** (31 equally spaced samples, including both endpoints). The full
+coupled two-loop equations evolve the gauge, Yukawa, and scalar couplings
+together; the Yukawas are not held constant along a trajectory.
+The original three gauge-coupling panels show the two-loop `y(M)=0` trajectory
+as a solid line, with a translucent region spanning the modified gauge values
+as the Yukawa input is varied, together with the two-loop SM running as a dashed grey
+reference. One-loop curves are not drawn. The band has no boundary strokes or extra panels.
+
+The title is **2-loop running of the gauge couplings**.
+The default range is **100 GeV to 1e18 GeV, both inclusive**. Use
+`--mu-min` and `--mu-max` to set a different range.
+
+The couplings use SM hypercharge normalisation `g1 = g'`. New Weyl
+fermions enter continuously at their mass, including multiplicities, colour,
+and separate fixed masses (`@mass` or `mass`). The common mass defaults to
+`fixed.M`, then `run.M`, then 1 TeV; `--M` overrides it while preserving fixed
+field masses. Scanning M does not generate extra curves: choose a mass with
+`--M`. Each model's `sm_inputs` and `numerics.mu_max/n_points` are respected.
+The boundary values remain set at M_t and are evolved to the requested range,
+matching at every field mass. Below M_t, the coupled SM equations evolve the
+boundary values down to the starting scale (requiring new-physics thresholds at or above M_t).
+
+The three gauge curves of each trajectory stop together at its perturbativity
+limit. The y=0 trajectory's endpoint is marked with a cross when it stops early.
+For the two-loop band, `y` follows the JSON's `links.y`; without that link all
+new Higgs Yukawas are set equal to `y`. Choose another link or a single Yukawa
+with `--y-parameter NAME`. Other Yukawas retain their fixed values (zero if
+unset). The scanned values are defined at the fermion mass M. This is a scan
+of one common parameter; it does not vary every Yukawa independently.
+
+Each two-loop trajectory ends as soon as **any coupling becomes
+non-perturbative**, using the existing solver's limits (including its effective
+new-Yukawa strength and gauge loop-expansion checks). At each scale the band
+is the minimum and maximum of the sampled trajectories still valid there;
+stopped trajectories are never extrapolated. Increase `--y-points` to check
+the band against a finer Yukawa grid. A finite sampling approximates the
+continuous Yukawa range.
+
+`gauge-running-<theory>-two-loop.csv` contains the band bounds and surviving
+sample counts; `gauge-running-<theory>-two-loop-samples.csv` contains the
+individual gauge trajectories. `summary.json` also records each sample's
+Yukawa inputs, status, and stopping scale.
+
+The command always produces plots regardless of `run.loops` or `run.plots`.
+The two-loop beta source defaults to `native`; use `--betas pyrate` to select
+PyR@TE. The JSON's threshold matching settings are respected. Use
+`--no-two-loop` for the fast analytic one-loop calculation alone, which needs
+no beta tensor construction or Yukawa search.
+
+From Python, use `higgsflow.running.gauge.one_loop_gauge_running(model, M=1e3)`
+for the one-loop arrays,
+`higgsflow.running.gauge_band.two_loop_gauge_running(spec, M=1e3)` for the
+two-loop band, or `higgsflow.output.gauge.write_gauge_study(config.load(path))`
+to write both plots and data.
+
 ### File structure
 
 ```json
@@ -74,6 +198,8 @@ From Python: `examples/scripted_scan.py` analyses one model, and
 | `scan` | defaults | 1 or 2 parameters: `M` (GeV) and/or Yukawas (or link aliases) at μ = M; the same grid for every model |
 | `models` | top | **required** list, one entry per model |
 | `workers` | top | number of processes (default 3/4 of the machine's cores; at most the number of cores); 0 = all cores. A study first computes the missing beta functions in parallel (as many at once as memory allows, ~3 GB each), then runs the models one after the other, each scan on all processes |
+| `meta_lambda` | top | the λ that separates metastable from unstable: metastable if the lowest λ of the running stays above it (default `-0.06`); used for the traced line, the yellow/red regions and the line label |
+| `meta_lambda_low` | top | optional second, lower level (e.g. `-0.08`): a fainter dashed line of the same style; the region between it and `meta_lambda` is shaded yellow (metastable), and the `meta_lambda` line is then drawn thin with a smaller label |
 | `name` | model | name of the theory in plot and folder names (default: a label from the representations) |
 | `fields` | model | **required** list of new left-handed Weyl fields |
 | `include_sm_mixing`, `exclude` | model | also generate new–SM Yukawas / switch off some Yukawas |
@@ -81,7 +207,7 @@ From Python: `examples/scripted_scan.py` analyses one model, and
 | `fixed` | model | values of parameters that aren't scanned |
 | `examples` | model | points drawn in `running-<theory>.pdf` |
 | `benchmarks` | model | points whose μ_I goes into the summary |
-| `run` | model | `betas` (`pyrate`, the default, needs `higgsflow install-pyrate`; `native`; `both`; models with the scalar singlet need `native`), `loops`, `M` (default threshold), `plots`, `threshold` (`one-loop`/`tree`), `trace_range` (range of Tr[(YY†)²] shown in `inscale-` plots, default `[1e-3, 1e3]`; the axis is drawn as Tr[(YY†)²]^(1/4)), `y_label` (label of that axis, LaTeX, e.g. `"$y$"`; default Tr[(YY†)²]^(1/4); `replot` with the model file uses the file's value) |
+| `run` | model | `betas` (`pyrate`, the default, needs `higgsflow install-pyrate`; `native`; `both`; models with the scalar singlet need `native`), `loops`, `M` (default threshold), `plots`, `threshold` (`one-loop`/`tree`), `trace_range` (range of Tr[(YY†)²] shown in `inscale-` plots, default `[1e-3, 1e3]`; the axis is drawn as Tr[(YY†)²]^(1/4)), `y_label` (label of that axis, LaTeX, e.g. `"$y$"`; default Tr[(YY†)²]^(1/4); `replot` with the model file uses the file's value), `colour_map` (`true`: colour the maps by log10 μ_I, all maps of a run on one range, with the colour bar `inscale-colorbar.pdf`; default `false`: white) |
 | `sm_inputs` | model | `Mt`, `Mh`, `alpha_s`, `MW` |
 | `numerics` | model | optional: `rtol`, `atol`, `n_points`, `mu_max`, `max_rhs_calls`, `boundary_steps`, `trace_curves` (default `true`: trace the stable boundary, the metastability line and the μ_I contours of 2D scans point by point; see below and `settings.py`) |
 | `trs` | model | optional trace plot: `{"M": 1e3, "samples": 2000, "range": [0, 1.5]}` — fixed M, number of Yukawa points (spread evenly over the trace plane), range of their size √(Σy²); switch it off with `"enabled": false` (or `"trs": false`), or for the whole run with `higgsflow run ... --no-trs` (`--trs` turns it on where it has settings) |
@@ -137,9 +263,13 @@ between grid points but traced with runs placed on them (`running/curves.py`):
 * a μ_I contour meets the stable boundary tangentially (μ_I has a square-root edge there); it
   ends at the point of the traced boundary where log10 μ_min equals its level.
 
-The pieces are traced in parallel; it costs roughly 150–250 runs per curve. The colour map is
-still interpolated from the grid. `"numerics": {"trace_curves": false}` switches it off (grid
-contours as before); the points are in `data/curves.csv`.
+The pieces are traced in parallel; it costs roughly 150–250 runs per curve; the points are in
+`data/curves.csv`. The maps draw only traced curves: `"numerics": {"trace_curves": false}`
+gives maps without contours.
+
+Where the one-loop threshold correction moves λ at M by more than 1 (|λ_full(M) − λ_SM(M)| >
+`MATCH_LIMIT` in output/plots.py), perturbation theory is not reliable: the maps shade those
+points with a semi-transparent grey band (kept, not removed). The scan stores the jump per point.
 
 ```
 results/<run>/
@@ -178,6 +308,22 @@ are tied, so the trace plot fills a region only for models with several independ
 `(1,1,0)+(1,2,-1_2)+(1,2,1_2)`. Plots are written only for models with
 `"plots": true`.
 
+Only `inscale-lambdamin` is generated by default. Choose additional PDFs with
+`run.plot_types`, in `defaults.run` or an individual model's `run` settings:
+
+```json
+"run": {
+  "plots": true,
+  "plot_types": ["inscale-lambdamin", "running", "inscale", "inscale-min", "inscale-trs"]
+}
+```
+
+Omit any names you do not need, or use an empty list to generate none. `inscale-trs`
+also requires enabled `trs` settings. `replot` uses the selection in the model JSON
+when given that file, or the stored selection otherwise; older stored data defaults
+to `inscale-lambdamin`. `run.plots: false` disables all plot output during a run.
+Shared legends and colour bars are still generated when applicable.
+
 ## Code layout
 
 ```
@@ -195,6 +341,8 @@ src/higgsflow/
              bridge.py         Model -> PyR@TE model file -> parsed BetaSystem
              compare.py        normalization map and coefficient comparison
   running/   boundary.py       SM MS-bar couplings at M_t (Buttazzo et al.)
+             gauge.py          analytic one-loop g1, g2, g3 with mass thresholds and a common stop
+             gauge_band.py     coupled two-loop running and the envelope over new Yukawa inputs
              threshold.py      one-loop matching at M (heavy-fermion masses, δλ, Higgs Z factor)
              solver.py         running with threshold M, stopping events
              scan.py           1D/2D scans and random samples, optionally in parallel

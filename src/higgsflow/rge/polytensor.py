@@ -8,9 +8,6 @@ coefficients are obtained by contracting the numerical basis tensors.
 """
 from __future__ import annotations
 
-import string
-from collections import defaultdict
-
 import numpy as np
 
 _TOL = 1e-13
@@ -176,10 +173,4 @@ def contract(subscripts: str, *ops: Poly) -> Poly:
     return p
 
 
-def trace_last(p: Poly, i: int, j: int) -> Poly:
-    """Trace of every term over axes i and j."""
-    return p.map(lambda a: np.trace(a, axis1=i, axis2=j))
-
-
 __all__ = ["Poly", "contract"]
-_ = string, defaultdict

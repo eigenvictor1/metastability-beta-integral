@@ -98,11 +98,6 @@ class Model:
         self.singlet: Singlet | None = None
 
     # -- construction -------------------------------------------------------
-    @classmethod
-    def standard_model(cls, name: str | None = None, **kw) -> Model:
-        """Same as Model(): the SM fermion content, no new fields."""
-        return cls(name=name, **kw)
-
     def add(self, *fermions: WeylFermion) -> Model:
         """Add new fields (names must be unique); returns self for chaining."""
         for f in fermions:
@@ -378,14 +373,19 @@ GREEK = {"alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta", "
          "mu", "nu", "xi", "pi", "rho", "sigma", "tau", "upsilon", "phi", "chi", "psi", "omega"}
 
 
+CALLIGRAPHIC = {"M", "V"}     # generic Majorana / vector-like multiplets, written 𝓜, 𝒱 as in the paper
+
+
 def latex_symbol(name: str) -> str:
     """LaTeX symbol of a particle name: 'Sigma' -> \\Sigma, 'Delta1' -> \\Delta_{1}, 'Q5' -> Q_{5},
-    'N' -> N; other names upright (\\mathrm)."""
+    'N' -> N, 'M' / 'V2' -> \\mathcal{M} / \\mathcal{V}_{2}; other names upright (\\mathrm)."""
     m = re.fullmatch(r"([A-Za-z]+)(\d*)", name)
     if not m:
         return rf"\mathrm{{{name}}}"
     letters, digits = m.groups()
-    if letters.lower() in GREEK:
+    if letters in CALLIGRAPHIC:
+        base = rf"\mathcal{{{letters}}}"
+    elif letters.lower() in GREEK:
         base = "\\" + (letters.capitalize() if letters[0].isupper() else letters.lower())
     else:
         base = letters if len(letters) == 1 else rf"\mathrm{{{letters}}}"

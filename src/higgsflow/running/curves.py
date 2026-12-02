@@ -40,6 +40,7 @@ from dataclasses import dataclass, field
 import numpy as np
 from scipy.optimize import brentq
 
+from ..theory.couplings import QUARTIC
 from .boundary import SMInputs
 from .solver import GAUGE_NONPERT, Runner
 
@@ -50,15 +51,27 @@ CUT_SHORT = -1.0             # meta_value of a run cut short by non-perturbativi
 
 
 def meta_value(lam_low, lam_min, mu_stop, mu_max):
-    """The λ compared with META_LAMBDA (metastable above it): λ at its minimum; without a
-    minimum, λ where the running ends if it reached μ_max (still decreasing all the way).
-    A run cut short by non-perturbativity with λ still decreasing tells nothing about how deep
-    λ goes: CUT_SHORT (unstable), so that no metastability line runs along the edge of the
-    non-perturbative region. Works on numbers and arrays (NaN lam_min: no minimum)."""
+    """The λ compared with META_LAMBDA (metastable above it): λ at its minimum, if that is the
+    lowest λ of the running; otherwise (no minimum, or λ falls below it later, e.g. a shallow
+    minimum at the threshold M followed by a dive) λ where the running ends if it reached μ_max
+    (still decreasing all the way). A run cut short by non-perturbativity with λ still
+    decreasing tells nothing about how deep λ goes: CUT_SHORT (unstable), so that no
+    metastability line runs along the edge of the non-perturbative region. Works on numbers and
+    arrays (NaN lam_min: no minimum)."""
     lam_low, lam_min, mu_stop = (np.asarray(v, dtype=float) for v in (lam_low, lam_min, mu_stop))
     full = mu_stop >= 0.99 * mu_max
-    out = np.where(np.isfinite(lam_min), lam_min, np.where(full, lam_low, CUT_SHORT))
+    with np.errstate(invalid="ignore"):
+        lowest = np.isfinite(lam_min) & ~(lam_low < lam_min - 1e-6 - 1e-6 * np.abs(lam_min))
+    out = np.where(lowest, lam_min, np.where(full, lam_low, CUT_SHORT))
     return out if out.ndim else float(out)
+
+
+def quartic_level_values(lam_low, lam_min, mu_stop, mu_max, level):
+    """Lowest λ including resolved stationary points. Incomplete runs only give a
+    sign when they already went below the level, and cannot certify a contour point."""
+    lowest = np.fmin(np.asarray(lam_low, dtype=float), np.asarray(lam_min, dtype=float))
+    complete = np.isclose(mu_stop, mu_max, rtol=1e-12, atol=0)
+    return np.where(complete | (lowest < level), lowest, np.nan), complete
 
 XTOL = 2e-5                  # root tolerance, in units of the scanned range (plot width/height)
 H_START = 0.01               # first step
@@ -73,12 +86,13 @@ VALID = ("unstable", "stable", *GAUGE_NONPERT)    # statuses where λ_low is mea
 @dataclass
 class Curve:
     """A traced curve: kind 'mu_I' (log10 μ_I = level), 'mu_I_sm' (the same at the SM value)
-    or 'lam_low' (λ_low = level).
+    or 'lam_low'/'quartic_level' (λ_low = level).
 
     Points in scan parameters (y: the Yukawa parameter, M in GeV), ordered so that the side
     where the function is below the level lies on the left of the direction of travel (for
     'lam_low' at 0: the unstable side). aux: log10 of the limit of μ_I at each point (μ_min, or
-    μ_stop without minimum), used to end μ_I contours on the boundary. ends: why the curve ends
+    μ_stop without minimum), used to end μ_I contours on the boundary. For 'quartic_level',
+    aux is log10 of the scale of the global quartic minimum. ends: why the curve ends
     at its start and at its end ('range', 'closed', 'stable', 'invalid', 'lost').
     """
     kind: str
@@ -134,7 +148,16 @@ class _Field:
         self.runs += 1
         lim = r.mu_min if r.mu_min is not None else r.mu_stop
         aux = float(np.log10(lim)) if lim and lim > 0 else np.nan
-        if r.status not in VALID or r.lam_low is None:
+        if t.kind == "quartic_level":
+            value, complete = quartic_level_values(
+                r.lam_low, r.lam_min, r.mu_stop, self.runner.numerics.mu_max, t.level)
+            if complete and r.lam_low is not None:
+                # The output grid includes both sides of each threshold and the UV endpoint.
+                # Use the beta-zero event when it is at least as deep as those samples.
+                if r.lam_min is None or r.lam_min > r.lam_low:
+                    aux = float(r.t[np.nanargmin(r.coupling(QUARTIC))] / np.log(10))
+            out = (float(value) - t.level, "complete" if complete else "incomplete", aux)
+        elif r.status not in VALID or r.lam_low is None:
             out = (np.nan, r.status, aux)
         elif t.kind == "lam_low" and t.level == 0:
             out = (float(r.lam_low) - t.level, r.status, aux)
@@ -149,8 +172,10 @@ class _Field:
         self.cache[key] = out
         return out
 
-    def ok(self, status: str) -> bool:
+    def ok(self, status: str, residual: float) -> bool:
         """Whether the curve exists at a point with this status."""
+        if self.task.kind == "quartic_level":
+            return status == "complete" and abs(residual) <= 1e-6
         return status == "unstable" if self.task.kind != "lam_low" else status in VALID
 
 
@@ -160,6 +185,7 @@ def _root_along(F: _Field, p: np.ndarray, d: np.ndarray, slope: float | None, sm
     Secant steps from s = 0 (first one with the given slope) until the root is bracketed,
     then Brent's method."""
     f0 = F(p)[0]
+    xtol = 1e-8 if F.task.kind == "quartic_level" else XTOL
     if not np.isfinite(f0):
         return None
     if f0 == 0:
@@ -174,7 +200,7 @@ def _root_along(F: _Field, p: np.ndarray, d: np.ndarray, slope: float | None, sm
             return None
         slope = (f1 - f0) / s1
         if f0 * f1 < 0:
-            s = brentq(lambda s: _finite(F(p + s * d)[0], f0), min(0, s1), max(0, s1), xtol=XTOL)
+            s = brentq(lambda s: _finite(F(p + s * d)[0], f0), min(0, s1), max(0, s1), xtol=xtol)
             return p + s * d, slope
         s_prev, f_prev = s1, f1
     s = -f0 / slope
@@ -188,11 +214,11 @@ def _root_along(F: _Field, p: np.ndarray, d: np.ndarray, slope: float | None, sm
             return p + s * d, slope
         if f * f0 < 0:                 # bracketed between 0 and s
             a, b = (0.0, s) if s > 0 else (s, 0.0)
-            r = brentq(lambda x: _finite(F(p + x * d)[0], f0), a, b, xtol=XTOL)
+            r = brentq(lambda x: _finite(F(p + x * d)[0], f0), a, b, xtol=xtol)
             return p + r * d, (f - f0) / s
         if f * f_prev < 0 and s != s_prev:        # bracketed between the last two
             a, b = sorted((s, s_prev))
-            r = brentq(lambda x: _finite(F(p + x * d)[0], f0), a, b, xtol=XTOL)
+            r = brentq(lambda x: _finite(F(p + x * d)[0], f0), a, b, xtol=xtol)
             return p + r * d, (f - f_prev) / (s - s_prev)
         if s != s_prev and f != f_prev:            # secant through the last two
             slope_new = (f - f_prev) / (s - s_prev)
@@ -250,7 +276,7 @@ def _follow(F: _Field, p0: np.ndarray, t0: np.ndarray, slope: float) -> tuple[li
             step = new - p
             dist = float(np.hypot(*step))
             turn = float(np.arccos(np.clip(np.dot(step / dist, tan), -1, 1))) if dist > 0 else np.pi
-            if not F.ok(status):
+            if not F.ok(status, f):
                 reason = "stable" if status in ("stable", *GAUGE_NONPERT) else "invalid"
             elif dist > 0 and turn <= MAX_TURN and np.hypot(*(new - q)) <= 0.3 * h:
                 pts.append(new)
@@ -278,7 +304,8 @@ def trace(runner: Runner, task: TraceTask) -> Curve | None:
     if res is None:
         return None
     p0, slope = res
-    if not F.ok(F(p0)[1]):
+    f0, status, _ = F(p0)
+    if not F.ok(status, f0):
         return None
     g = _gradient(F, p0)
     if g is None:

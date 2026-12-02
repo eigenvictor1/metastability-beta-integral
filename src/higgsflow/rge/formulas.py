@@ -87,7 +87,6 @@ class TwoLoopFormulas:
         self.S2F = c("Aij,Bji->AB", T, T)
         self.S2S = c("Aab,Bba->AB", Ts, Ts)
         self.C2F = c("AB,Aik,Bkj->ij", G, T, T)
-        self.C2Ft = self.tilde(self.C2F, (0, 1))
         self.Y2F = c("aik,akj->ij", y, yt)
         self.Y2Ft = self.tilde(self.Y2F, (0, 1))
         self.C2S = c("AB,Aac,Bcb->ab", G, Ts, Ts)
@@ -108,7 +107,6 @@ class TwoLoopFormulas:
         self.Y2FYF = c("aij,jk,akl->il", y, self.Y2Ft, yt)
         self.Y2FYFt = self.tilde(self.Y2FYF, (0, 1))
         self.Y2FYS = c("ab,aij,bjk->ik", self.Y2S, y, yt)
-        self.Y4F = c("aij,bjk,akl,blm->im", y, yt, y, yt)
         # 2-loop scalar
         self.C2SG = c("AB,Aab,Bbc->ac", GCG, Ts, Ts)
         self.C2SS = c("AB,Aab,Bbc->ac", GSS, Ts, Ts)

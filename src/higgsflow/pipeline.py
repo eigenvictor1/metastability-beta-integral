@@ -8,10 +8,10 @@
 """
 from __future__ import annotations
 
-import dataclasses
 import logging
 import pickle
 import platform
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -36,7 +36,6 @@ from .paths import short
 from .pyrate.compare import ComparisonReport, compare, map_conventions
 from .rge.engine import compute_betas
 from .rge.system import BetaSystem
-from .running.curves import Curve
 from .running.scan import NO_NEW_PHYSICS, SampleResult, ScanResult, resolve_params, run_samples, run_scan
 from .running.solver import Runner, RunResult
 from .running.threshold import MassError, ThresholdMatching
@@ -112,7 +111,8 @@ def run_analysis(spec: RunSpec, *, run_name: str | None = None, results_root: st
     if spec.trs is not None and model.new_yukawa_names():
         a.samples = run_samples(runners[main], YukawaTraces(model), model.new_yukawa_names(), spec.trs.M,
                                 spec.trs.samples, spec.trs.range, spec.inputs, spec.workers,
-                                f"{model.label()}: sampling traces at fixed M")
+                                f"{model.label()}: sampling traces at fixed M", spec.meta_lambda,
+                                spec.meta_lambda_low)
 
     write_results(a)
     log.debug("done: %s", short(folder))
@@ -261,7 +261,7 @@ def run_points(runner: Runner, points: list[dict[str, float]], spec: RunSpec) ->
 def _scan(runner: Runner, spec: RunSpec, label: str = "Scanning") -> ScanResult:
     """Run the spec's scan with the given runner (1D or 2D grid, possibly in parallel)."""
     return run_scan(runner, spec.scan, spec.fixed, spec.links, spec.inputs, spec.M, workers=spec.workers,
-                    label=label)
+                    label=label, meta_lambda=spec.meta_lambda, meta_lambda_low=spec.meta_lambda_low)
 
 
 # --------------------------------------------------------------------------
@@ -278,13 +278,12 @@ def write_results(a: Analysis) -> None:
 
 
 def _write_plots(a: Analysis) -> None:
-    """Back up old plots of this theory and draw running-, inscale-, inscale-min-,
-    inscale-lambdamin- and inscale-trs-<theory>.pdf."""
+    """Back up and draw the selected plots of this theory."""
     draw_plots(a.run_folder, plot_data(a))
 
 
 PLOT_DATA = "plotdata.pkl"        # <theory>/data/: everything the plots show (see replot)
-PLOT_DATA_VERSION = 1
+PLOT_DATA_VERSION = 2
 
 
 def plot_data(a: Analysis) -> dict:
@@ -301,68 +300,56 @@ def plot_data(a: Analysis) -> dict:
             "runs": a.runs, "sm_run": a.sm_run, "overlay_runs": a.overlay_runs,
             "scan": scan, "overlay": overlay, "samples": a.samples,
             "limits": {TR4R: tuple(v ** 0.25 for v in a.spec.trace_range)},
-            "y_label": a.spec.y_label}
+            "y_label": a.spec.y_label, "colour_map": a.spec.colour_map,
+            "plot_types": a.spec.plot_types}
 
 
 def draw_plots(run_folder: Path, d: dict, backup: bool = True) -> None:
     """Draw the plots of one theory from plot_data() (or stored plot data) into run_folder;
     with backup, older plots of the theory are moved to backup/ first."""
     from .output.plots import plot_instability, plot_running, plot_traces  # matplotlib only where plotting
+    from .config import DEFAULT_PLOT_TYPES, plot_types
+
+    selected = plot_types(d.get("plot_types", DEFAULT_PLOT_TYPES))
     theory, name = d["theory"], d["name"]
     running, inscale, trs, inscale_min, inscale_lammin = plot_names(theory)
-    if backup and backup_files(run_folder, (running, inscale, trs, inscale_min, inscale_lammin)):
+    filenames = dict(zip(("running", "inscale", "inscale-trs", "inscale-min", "inscale-lambdamin"),
+                         (running, inscale, trs, inscale_min, inscale_lammin)))
+    if backup and backup_files(run_folder, [filenames[k] for k in selected
+                                           if k != "inscale-trs" or d["samples"] is not None]):
         log.info("%s: old plots moved to backup/", theory)
-    plot_running(run_folder / running, d["runs"], d["sm_run"], d["overlay_runs"] or None,
-                 title=f"{name}: running of λ")
+    if "running" in selected:
+        plot_running(run_folder / running, d["runs"], d["sm_run"], d["overlay_runs"] or None,
+                     title=f"{name}: running of λ")
     scan, limits = d["scan"], d["limits"]
-    title = d.get("title") or name            # the maps: the particle and its representation
-    style = {"limits": limits, "y_label": d.get("y_label"), "color_range": d.get("color_range")}
-    plot_instability(run_folder / inscale, scan, d["overlay"], title=title, **style)
-    plot_instability(run_folder / inscale_min, scan, title=title, minima="mu", **style)
-    plot_instability(run_folder / inscale_lammin, scan, title=title, minima="lam", **style)
-    if d["samples"] is not None:
-        plot_traces(run_folder / trs, d["samples"], title=f"{name}: instability scale")
-
-
-_STORED = {"ScanResult": ScanResult, "SampleResult": SampleResult, "RunResult": RunResult, "Curve": Curve}
-
-
-def _pack(x):
-    """Plot data as plain containers: the result dataclasses become {"__class__", fields}, so
-    that data stored by an older version still loads when fields are added (see _unpack)."""
-    if type(x).__name__ in _STORED and dataclasses.is_dataclass(x):
-        return {"__class__": type(x).__name__,
-                **{f.name: _pack(getattr(x, f.name)) for f in dataclasses.fields(x)}}
-    if isinstance(x, dict):
-        return {k: _pack(v) for k, v in x.items()}
-    if isinstance(x, list):
-        return [_pack(v) for v in x]
-    return x
-
-
-def _unpack(x):
-    """Inverse of _pack: fields missing in old data take their defaults, unknown ones are dropped."""
-    if isinstance(x, dict) and x.get("__class__") in _STORED:
-        cls = _STORED[x["__class__"]]
-        names = {f.name for f in dataclasses.fields(cls)}
-        return cls(**{k: _unpack(v) for k, v in x.items() if k in names})
-    if isinstance(x, dict):
-        return {k: _unpack(v) for k, v in x.items()}
-    if isinstance(x, list):
-        return [_unpack(v) for v in x]
-    return x
+    title = d["title"]                        # the maps: the particle and its representation
+    style = {"limits": limits, "y_label": d["y_label"],
+             "color_range": d.get("color_range") if d["colour_map"] else None,
+             "colour_map": d["colour_map"]}
+    if "inscale" in selected:
+        plot_instability(run_folder / inscale, scan, d["overlay"], title=title, **style)
+    if "inscale-min" in selected:
+        plot_instability(run_folder / inscale_min, scan, title=title, minima="mu", **style)
+    if "inscale-lambdamin" in selected:
+        plot_instability(run_folder / inscale_lammin, scan, title=title, minima="lam", **style)
+    if "inscale-trs" in selected and d["samples"] is not None:
+        plot_traces(run_folder / trs, d["samples"], title=title, y_label=d["y_label"],
+                    colour_map=d["colour_map"], color_range=style["color_range"])
 
 
 def save_plot_data(path: Path, d: dict) -> None:
-    """Store plot_data() (pickle of plain containers and numpy arrays)."""
+    """Store plot_data() (pickle)."""
     with open(path, "wb") as fh:
-        pickle.dump(_pack(d), fh)
+        pickle.dump(d, fh)
 
 
 def load_plot_data(path: Path) -> dict:
-    """Read data stored by save_plot_data."""
+    """Read data stored by save_plot_data with this version of the plot data."""
     with open(path, "rb") as fh:
-        return _unpack(pickle.load(fh))
+        d = pickle.load(fh)
+    if not isinstance(d, dict) or d.get("version") != PLOT_DATA_VERSION:
+        raise ValueError(f"{short(path)}: stored by another version of higgsflow (run the theory again)")
+    return d
 
 
 def replot(run_folder: Path, only: list[str] | None = None,
@@ -370,35 +357,35 @@ def replot(run_folder: Path, only: list[str] | None = None,
     """Redraw the plots of every theory in a results folder from their stored plot data,
     without running anything (e.g. after changing the plot style). only: theory labels to
     redraw. settings: {theory: plot settings} replacing the stored ones (e.g. "y_label", from
-    the model file). Returns the theories drawn; theories without stored data are skipped with a
-    warning (they were run before plot data was stored: run them once more).
+    the model file). Returns the theories drawn.
 
-    All maps are drawn on one colour range of log10 μ_I (exactly the values shown, over every
-    theory of the folder, also those not in only), and its colour bar is written as COLORBAR in the folder,
-    to be set above the maps in a LaTeX figure (the maps have none of their own)."""
-    color_range = shared_color_range(run_folder)
+    Maps with the "colour_map" setting are drawn on one colour range of log10 μ_I (exactly the
+    values shown, over every coloured theory of the folder, also those not in only), and its
+    colour bar is written as COLORBAR in the folder, to be set above the maps in a LaTeX figure
+    (the maps have none of their own)."""
+    def stored(data: Path) -> dict:
+        d = load_plot_data(data)
+        d.update((settings or {}).get(data.parent.parent.name, {}))
+        return d
+    files = sorted(run_folder.glob(f"*/data/{PLOT_DATA}"))
+    color_range = shared_color_range(d for d in map(stored, files) if d.get("colour_map"))
     drawn = []
-    for data in sorted(run_folder.glob(f"*/data/{PLOT_DATA}")):
+    for data in files:
         theory = data.parent.parent.name
         if only and theory not in only:
             continue
-        d = load_plot_data(data)
-        d.update((settings or {}).get(theory, {}))
-        if color_range is not None:
-            d["color_range"] = color_range
+        d = stored(data)
+        d["color_range"] = color_range
         draw_plots(run_folder, d, backup=False)
         log.info("%s: plots redrawn", theory)
         drawn.append(theory)
-    if color_range is not None and drawn:
-        from .output.plots import map_colorbar
-        map_colorbar(run_folder / COLORBAR, color_range)
-        log.info("colour bar of the maps: %s", short(run_folder / COLORBAR))
-        from .output.plots import map_legend
+    if drawn:
+        from .output.plots import map_colorbar, map_legend
+        if color_range is not None:
+            map_colorbar(run_folder / COLORBAR, color_range)
+            log.info("colour bar of the maps: %s", short(run_folder / COLORBAR))
         map_legend(run_folder / LEGEND)
         log.info("legend of the map regions: %s", short(run_folder / LEGEND))
-    for folder in sorted(p for p in run_folder.iterdir() if p.is_dir() and p.name != "backup"):
-        if not (folder / "data" / PLOT_DATA).exists() and (not only or folder.name in only):
-            log.warning("%s: no stored plot data (run it once with this version)", folder.name)
     return drawn
 
 
@@ -406,12 +393,11 @@ COLORBAR = "inscale-colorbar.pdf"     # in a run folder: the colour bar shared b
 LEGEND = "inscale-legend.pdf"         # ... and the legend of their stable/metastable/unstable regions
 
 
-def shared_color_range(run_folder: Path) -> tuple[float, float] | None:
-    """Range of log10 μ_I shown in the maps of every theory in a run folder: exactly from the
-    lowest to the highest value inside the plotted axis limits (not rounded)."""
+def shared_color_range(plot_data: Iterable[dict]) -> tuple[float, float] | None:
+    """Range of log10 μ_I shown in the maps of the given theories (stored plot data): exactly
+    from the lowest to the highest value inside the plotted axis limits (not rounded)."""
     lo, hi = np.inf, -np.inf
-    for data in run_folder.glob(f"*/data/{PLOT_DATA}"):
-        d = load_plot_data(data)
+    for d in plot_data:
         scan = d.get("scan")
         if scan is None or len(scan.axes) != 2:
             continue

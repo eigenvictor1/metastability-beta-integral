@@ -2,6 +2,8 @@
 
     higgsflow run models/seesaw_typeI.json [--betas both] [--workers 0] [--trs | --no-trs]
     higgsflow yukawas models/seesaw_typeI.json       list the gauge-invariant Yukawas
+    higgsflow gauge-running models/mixed.json [--M 1e3]   two-loop gauge curves and Yukawa bands
+    higgsflow metastability models/mixed.json      combined two-loop quartic contours
     higgsflow betas models/leptons.json [--source both] [--latex out.tex]
     higgsflow install-pyrate
 """
@@ -67,8 +69,7 @@ def cmd_replot(a):
         from .paths import results_root
         study = config.load(target)
         target = results_root() / study.name
-        settings = {s.model.label(): {"y_label": s.y_label, "title": s.model.latex_title()}
-                    for s in study.specs()}
+        settings = {s.model.label(): s.plot_settings() for s in study.specs()}
     if not target.is_dir():
         print(f"no results folder {short(target)}")
         return 1
@@ -87,6 +88,72 @@ def cmd_yukawas(a):
         for w in m.check():
             print("  WARNING:", w)
     return 0
+
+
+def cmd_gauge_running(a):
+    """`higgsflow gauge-running`: two-loop y=0 curves and Yukawa bands."""
+    from .output.gauge import write_gauge_study
+    study = config.load(a.file)
+    folder = write_gauge_study(study, a.out, M=a.M,
+                               mu_min=a.mu_min, mu_max=a.mu_max, n_points=a.points,
+                               two_loop=a.two_loop, y_points=a.y_points,
+                               y_parameter=a.y_parameter, beta_source=a.betas)
+    print(short(folder))
+    if a.open_plots:
+        _open_plot(folder / "gauge-running.pdf")
+    return 0
+
+
+def cmd_metastability(a):
+    """Draw the two-loop quartic contours of a study on one canvas."""
+    from dataclasses import replace
+
+    from .output.metastability import write_metastability_study
+    from .paths import results_root
+    from .study import _unique_labels
+
+    log = logging.getLogger(__name__)
+    try:
+        study = config.load(a.file)
+        specs = replace(study, entries=_unique_labels(study.entries)).specs()
+        model_count = len(specs)
+        if a.only:
+            unknown = set(a.only) - {spec.model.label() for spec in specs}
+            if unknown:
+                raise ValueError(f"unknown model label(s): {', '.join(sorted(unknown))}")
+            specs = [spec for spec in specs if spec.model.label() in a.only]
+        workers = study.workers if a.workers is None else a.workers or None
+        if workers is not None and workers < 1:
+            raise ValueError("workers must be positive, or 0 to use all cores")
+        specs = [replace(spec, workers=workers) for spec in specs]
+        if len(specs) == 1:
+            filename = f"metastability-{specs[0].model.label()}.pdf"
+        else:
+            filename = "metastability.pdf" if len(specs) == model_count else "metastability-selected.pdf"
+        path = Path(a.out) if a.out else results_root() / study.name / filename
+        failed = write_metastability_study(specs, path, level=a.level)
+    except (OSError, ValueError) as exc:
+        log.error("metastability: %s", exc)
+        return 2
+    if failed < len(specs):
+        print(short(path))
+    return int(failed > 0)
+
+
+def _open_plot(path: Path) -> None:
+    """Open a saved PDF in the system viewer without blocking the command."""
+    import os
+    import subprocess
+
+    path = path.resolve()
+    try:
+        if sys.platform == "win32":
+            os.startfile(str(path))
+        else:
+            subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", str(path)],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError as exc:
+        logging.getLogger(__name__).warning("could not open %s: %s", short(path), exc)
 
 
 def cmd_betas(a):
@@ -145,6 +212,31 @@ def main(argv=None) -> int:
     rp.add_argument("target", help="the model file (.json) or its results folder")
     rp.add_argument("--only", nargs="+", metavar="MODEL", help="only these models (folder names)")
     rp.set_defaults(fn=cmd_replot)
+
+    g = sub.add_parser("gauge-running", help="plot two-loop gauge running with Yukawa bands")
+    g.add_argument("file", help="the model file (.json)")
+    g.add_argument("--M", type=float, help="common fermion mass in GeV (overrides fixed.M/run.M)")
+    g.add_argument("--mu-min", type=float, default=1e2, help="minimum scale in GeV (default: 100)")
+    g.add_argument("--mu-max", type=float, help="maximum scale in GeV (default: numerics.mu_max or 1e18)")
+    g.add_argument("--points", type=int, help="scale grid size (default: numerics.n_points)")
+    g.add_argument("--out", help="output folder (default: results/<run>/gauge-running)")
+    g.add_argument("--open", dest="open_plots", action=argparse.BooleanOptionalAction, default=True,
+                   help="open the PDFs after running (default); --no-open only saves them")
+    g.add_argument("--two-loop", action=argparse.BooleanOptionalAction, default=True,
+                   help="include the two-loop Yukawa band (default); --no-two-loop gives one loop only")
+    g.add_argument("--y-points", type=int, default=31, help="Yukawa samples from 0 to sqrt(4*pi) (default: 31)")
+    g.add_argument("--y-parameter", default="y", help="JSON link or new Yukawa to vary (default: y, or all Yukawas)")
+    g.add_argument("--betas", choices=["native", "pyrate"], default="native",
+                   help="two-loop beta source (default: native)")
+    g.set_defaults(fn=cmd_gauge_running)
+
+    m = sub.add_parser("metastability", help="overlay the two-loop quartic contours of a study")
+    m.add_argument("file", help="the model file (.json), with a scan of M and one Yukawa parameter")
+    m.add_argument("--only", nargs="+", metavar="MODEL", help="plot only these models (default: all)")
+    m.add_argument("--level", type=float, default=-0.08, help="quartic contour level (default: -0.08)")
+    m.add_argument("--workers", type=int, help="processes (default from model file, 0 = all cores)")
+    m.add_argument("--out", help="override the default PDF path under results/<study>/")
+    m.set_defaults(fn=cmd_metastability)
 
     y = sub.add_parser("yukawas", help="list the gauge-invariant Yukawa couplings of each model")
     y.add_argument("file")

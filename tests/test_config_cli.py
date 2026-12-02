@@ -76,7 +76,8 @@ def test_scan_only_in_defaults():
 
 def test_run_one_model_and_backup(tmp_path, monkeypatch):
     monkeypatch.setenv("HIGGSFLOW_RESULTS", str(tmp_path))
-    f = _write(tmp_path, [SMALL], workers=2, defaults=SCAN)
+    f = _write(tmp_path, [SMALL], workers=2,
+               defaults={**SCAN, "run": {"plot_types": list(config.PLOT_TYPES)}})
     assert main(["run", str(f)]) == 0
     run = tmp_path / "s"
     assert (run / f"running-{LABEL}.pdf").exists() and (run / f"inscale-{LABEL}.pdf").exists()
@@ -108,6 +109,39 @@ def test_run_many_models(tmp_path, monkeypatch):
     assert "unknown couplings" in rows[2]["error"]
     assert (tmp_path / "t" / LABEL / "data" / "scan.csv").exists()
     assert not list((tmp_path / "t").glob("*.pdf"))
+
+
+def test_metastability_overlays_all_models(tmp_path, monkeypatch, caplog):
+    from matplotlib.figure import Figure
+
+    from higgsflow.output import metastability
+    from higgsflow.running.curves import Curve
+
+    monkeypatch.setenv("HIGGSFLOW_RESULTS", str(tmp_path))
+    f = _write(tmp_path, [{"name": "N", "fields": ["(1,1,0)"]},
+                          {"name": "Sigma", "fields": ["(1,3,0)"]}],
+               defaults={"scan": {"M": [1e3, 1e4], "y": [0.2, 0.6]}}, workers=1)
+
+    def contour(spec, level):
+        assert spec.loops == 2 and spec.betas == "native"
+        y = 0.4 if spec.model.label() == "N" else 0.5
+        curve = Curve("quartic_level", level, np.array([y, y]), np.array([1e3, 1e4]), np.array([19., 19.]))
+        return metastability._Contour(spec.model, [curve], (1e3, 1e4), (0.2, 0.6))
+
+    def savefig(figure, path, **_):
+        assert path == tmp_path / "s" / "metastability.pdf"
+        (ax,) = figure.axes
+        assert [line.get_label() for line in ax.lines] == ["$N$", r"$\Sigma$"]
+        path.touch()
+
+    monkeypatch.setattr(metastability, "_compute_contour", contour)
+    monkeypatch.setattr(Figure, "savefig", savefig)
+    with caplog.at_level("INFO"):
+        assert main(["metastability", str(f)]) == 0
+    assert (tmp_path / "s" / "metastability.pdf").exists()
+    assert "[1/2] N done" in caplog.text
+    assert "[2/2] Sigma done" in caplog.text
+    assert "done: 2 ok, 0 failed" in caplog.text
 
 
 def test_parallel_scan_matches_serial():

@@ -98,6 +98,8 @@ class RunResult:
     mu_min: float | None = None   # where that minimum is (GeV)
     lam_low: float | None = None  # lowest λ along the running: λ_min, or λ where the running
                                   # stops if it is still decreasing there
+    stop_reason: str | None = None  # upper_limit, coupling_limit, loop_breakdown or integration_failure
+    has_stationary_minimum: bool = False  # a β_λ zero crossing from negative to positive
 
     @property
     def mu(self) -> np.ndarray:
@@ -119,6 +121,7 @@ class Segment:
     message: str = ""
     t_zero: float | None = None   # first point where λ crosses zero going down
     minima: list[tuple[float, float]] = field(default_factory=list)   # (t, λ) of λ's minima
+    stop_reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -226,7 +229,7 @@ class Runner:
             t0 = np.log(inputs.Mt)
             return RunResult(self.names, np.array([t0]), np.full((len(self.names), 1), np.nan),
                              "failed", None, float(inputs.Mt), M, dict(params),
-                             message=f"{type(exc).__name__}: {exc}")
+                             message=f"{type(exc).__name__}: {exc}", stop_reason="integration_failure")
 
     # -- the running through the thresholds ---------------------------------------------
     def _run(self, params: dict[str, float], M: float, inputs: SMInputs, sm_only: bool) -> RunResult:
@@ -257,10 +260,10 @@ class Runner:
                 seg = self._segment(f, (t, t_seg), x, names, out.points(t, t_seg))
                 out.add(seg, names)
                 if seg.status != "running":
-                    return out.result(seg.status, seg.t_stop, seg.message)
+                    return out.result(seg.status, seg.t_stop, seg.message, stop_reason=seg.stop_reason)
                 x, t = seg.x[:, -1], t_seg
             if t_b >= t_end:
-                return out.result("stable", t_end)
+                return out.result("stable", t_end, stop_reason="upper_limit")
             f_below, names_below, x_below = f, names, x
             vals = dict(zip(names, map(float, x)))
             if kind == 0:
@@ -282,7 +285,8 @@ class Runner:
             x = np.array([vals[c] for c in names])
             if kind and self._margin(x, names) <= 0:
                 out.add_point(t, x)
-                return out.result("nonperturbative", t)
+                _, reason = self._nonpert_stop(x, names)
+                return out.result("nonperturbative", t, stop_reason=reason)
             if t > t0:
                 lam_below = float(x_below[names_below.index(QUARTIC)])
                 out.kink_minimum(t, self._beta_lambda(f_below, names_below, t, x_below),
@@ -377,26 +381,22 @@ class Runner:
         j = int(np.argmin(margins))
         return margins[j], cp.GAUGE[j]
 
-    def _perturbative(self, x: np.ndarray) -> bool:
-        return self._margin(x, self.names) > 0
-
-    def _nonpert_status(self, x: np.ndarray, names: list[str]) -> str:
-        """Status when the perturbativity limit is reached at x: 'g1_nonpert', 'g2_nonpert' or
-        'g3_nonpert' if the limit reached is that of a gauge coupling, or the loop breakdown
-        driven by it, with λ still positive; 'nonperturbative' otherwise."""
+    def _nonpert_stop(self, x: np.ndarray, names: list[str]) -> tuple[str, str]:
+        """Return the plot status and the cause of the perturbativity stop separately."""
         if not set(cp.GAUGE) <= set(names):
-            return "nonperturbative"
+            return "nonperturbative", "coupling_limit"
         lim, strength = self._limits(names)
         margins = lim - np.abs(x)
         positive = x[names.index(QUARTIC)] > 0
         loop = self._loop_margin(x, names)
         if loop is not None and loop[0] < min(float(np.min(margins)),
                                               cp.PERT_GAUGE_YUKAWA - strength(x) if strength else np.inf):
-            return f"{loop[1]}_nonpert" if positive else "nonperturbative"   # loop breakdown
+            return (f"{loop[1]}_nonpert" if positive else "nonperturbative"), "loop_breakdown"
         if strength is not None and cp.PERT_GAUGE_YUKAWA - strength(x) < float(np.min(margins)):
-            return "nonperturbative"                         # the new Yukawas got there first
+            return "nonperturbative", "coupling_limit"       # the new Yukawas got there first
         k = int(np.argmin(margins))
-        return f"{names[k]}_nonpert" if names[k] in cp.GAUGE and positive else "nonperturbative"
+        status = f"{names[k]}_nonpert" if names[k] in cp.GAUGE and positive else "nonperturbative"
+        return status, "coupling_limit"
 
     # -- integration of one segment -------------------------------------------------
     def _segment(self, f: BetaFunction, t_span: tuple[float, float], x0: np.ndarray,
@@ -481,23 +481,25 @@ class Runner:
             te = sol.t_events[1]
             if te.size and te[0] < t_cut:          # the limit was reached before the failure
                 tt = grid(float(te[0]))
-                return Segment(tt, sol.sol(tt), self._nonpert_status(sol.y_events[1][0], names),
-                               float(te[0]), **found(float(te[0])))
+                status, reason = self._nonpert_stop(sol.y_events[1][0], names)
+                return Segment(tt, sol.sol(tt), status, float(te[0]), stop_reason=reason,
+                               **found(float(te[0])))
             tt = grid(t_cut)
             return Segment(tt, sol.sol(tt) if sol.sol is not None else np.repeat(x0[:, None], len(tt), 1),
                            "failed", t_cut, f"non-finite beta functions at mu = {np.exp(t_bad):.3g} GeV",
-                           **found(t_cut))
+                           stop_reason="integration_failure", **found(t_cut))
         t_last = float(sol.t[-1])
         tt = grid(t_last)
         xx = sol.sol(tt) if sol.sol is not None else sol.y[:, -1:].repeat(len(tt), axis=1)
         ev = found(t_last)
         if sol.t_events[1].size:
-            return Segment(tt, xx, self._nonpert_status(sol.y_events[1][0], names),
-                           float(sol.t_events[1][0]), **ev)
+            status, reason = self._nonpert_stop(sol.y_events[1][0], names)
+            return Segment(tt, xx, status, float(sol.t_events[1][0]), stop_reason=reason, **ev)
         if sol.status != 0 or not np.all(np.isfinite(sol.y[:, -1])):
             # solver gave up (step size underflow, NaN/inf in the betas, ...) before reaching
             # the end: report it instead of mistaking the stopping point for stability
-            return Segment(tt, xx, "failed", t_last, sol.message or "non-finite couplings", **ev)
+            return Segment(tt, xx, "failed", t_last, sol.message or "non-finite couplings",
+                           stop_reason="integration_failure", **ev)
         return Segment(tt, xx, "running", t_last, **ev)
 
 
@@ -513,6 +515,7 @@ class _Trajectory:
         self.matching: Matching | None = None
         self.t_zero: float | None = None
         self.minima: list[tuple[float, float]] = []
+        self.stationary_minima: list[float] = []
 
     def points(self, a: float, b: float) -> int:
         """Grid points for [a, b], proportional to its share of the whole range."""
@@ -528,6 +531,7 @@ class _Trajectory:
         if self.t_zero is None:
             self.t_zero = seg.t_zero
         self.minima += seg.minima
+        self.stationary_minima.extend(t for t, _ in seg.minima)
 
     def kink_minimum(self, t: float, beta_below: float, beta_above: float, lam: float) -> None:
         """Record a minimum of λ at the threshold if β_λ jumps there from negative to positive."""
@@ -539,11 +543,11 @@ class _Trajectory:
         self.ts.append(np.array([t]))
         self.xs.append(x[:, None])
 
-    def result(self, status: str, t_stop: float, message: str = "") -> RunResult:
+    def result(self, status: str, t_stop: float, message: str = "", *, stop_reason: str | None = None) -> RunResult:
         """Join the segments into a RunResult.
 
-        status is how the running ended; it becomes 'unstable' (with μ_I) if λ crossed zero
-        on the way. The deepest minimum of λ found inside the running range is kept.
+        The status becomes 'unstable' (with μ_I) if λ crossed zero. The stop reason
+        is retained independently, as is the deepest interior minimum of λ.
         """
         mu_stop = float(np.exp(t_stop))
         mu_I = float(np.exp(self.t_zero)) if self.t_zero is not None else None
@@ -559,4 +563,6 @@ class _Trajectory:
         lam = lam[np.isfinite(lam)]
         return RunResult(self.names, np.concatenate(self.ts), x, status,
                          mu_I, mu_stop, self.M, self.params, message=message, matching=self.matching,
-                         lam_min=lam_min, mu_min=mu_min, lam_low=float(lam.min()) if lam.size else None)
+                         lam_min=lam_min, mu_min=mu_min, lam_low=float(lam.min()) if lam.size else None,
+                         stop_reason=stop_reason,
+                         has_stationary_minimum=any(t < t_stop for t in self.stationary_minima))

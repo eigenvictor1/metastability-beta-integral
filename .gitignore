@@ -6,3 +6,5 @@ __pycache__/
 .pytest_results/
 .ruff_cache/
 results/
+.tmp_claude/
+backups_claude/

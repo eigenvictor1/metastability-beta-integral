@@ -78,14 +78,16 @@ def _default(o):
 def write_run_csv(path: Path, run):
     """One run as CSV.
 
-    First line: parameters, M, status, μ_I, failure message and threshold correction;
+    First line: parameters, M, status, μ_I, stop reason, failure message and threshold correction;
     then μ (GeV) and every coupling per row (NaN for new couplings below M).
     """
+    reason = getattr(run, "stop_reason", None)
     with open(path, "w", newline="") as fh:
         w = csv.writer(fh)
         w.writerow(["# params"] + [f"{k}={v}" for k, v in run.params.items()] + [f"M={run.M}",
                    f"status={run.status}", f"mu_I={run.mu_I}",
                    f"lam_min={run.lam_min}", f"mu_min={run.mu_min}"]
+                   + ([f"stop_reason={reason}"] if reason is not None else [])
                    + ([f"message={run.message}"] if run.message else [])
                    + ([f"{k}={v}" for k, v in run.matching.as_dict().items()] if run.matching else []))
         w.writerow(["mu_GeV"] + run.couplings)
@@ -98,6 +100,7 @@ def write_scan_csv(path: Path, scan, overlay=None):
     (λ_min and its scale; empty where λ has no minimum), the lowest λ along the running
     (lam_low: λ_min, or λ where the running stops if still decreasing) (+ the PyR@TE columns
     if an overlay is given); the first line lists the fixed parameters and the SM μ_I.
+    Stop reasons are appended when present.
     """
     with open(path, "w", newline="") as fh:
         w = csv.writer(fh)
@@ -105,6 +108,12 @@ def write_scan_csv(path: Path, scan, overlay=None):
         head = names + ["mu_I_GeV", "status", "mu_stop_GeV", "lam_min", "mu_min_GeV", "lam_low"]
         if overlay is not None:
             head += ["mu_I_pyrate_GeV", "status_pyrate"]
+        reasons = getattr(scan, "stop_reason", None)
+        overlay_reasons = getattr(overlay, "stop_reason", None)
+        if reasons is not None:
+            head.append("stop_reason")
+        if overlay_reasons is not None:
+            head.append("stop_reason_pyrate")
         w.writerow(["# fixed"] + [f"{k}={v}" for k, v in scan.fixed.items()] + [f"SM_mu_I={scan.sm_mu_I}",
                                                                               f"SM_lam_min={scan.sm_lam_min}",
                                                                               f"SM_mu_min={scan.sm_mu_min}"])
@@ -114,6 +123,10 @@ def write_scan_csv(path: Path, scan, overlay=None):
             row = [pt[n] for n in names] + [mu, st, ms, lm, mm, ll]
             if rows_o is not None:
                 row += [rows_o[k][1], rows_o[k][2]]
+            if reasons is not None:
+                row.append(reasons.flat[k])
+            if overlay_reasons is not None:
+                row.append(overlay_reasons.flat[k])
             w.writerow(row)
 
 
@@ -148,10 +161,20 @@ def write_curves_csv(path: Path, scan) -> None:
 
 
 def write_samples_csv(path: Path, res) -> None:
-    """The trace-plot samples: coupling values, Tr(YY†), Tr((YY†)²), μ_I and status."""
+    """The trace-plot samples: coupling values, Tr(YY†), Tr((YY†)²), μ_I, status and the λ that
+    decides metastability (lam_meta, see meta_value; empty for older results)."""
+    lam_meta = getattr(res, "lam_meta", None)
+    lam_meta = lam_meta if lam_meta is not None else [None] * len(res.status)
+    reasons = getattr(res, "stop_reason", None)
     with open(path, "w", newline="") as fh:
         w = csv.writer(fh)
         w.writerow(["# M", res.M, f"SM_mu_I={res.sm_mu_I}"])
-        w.writerow(list(res.couplings) + ["Tr_YYdag", "Tr_YYdag2", "mu_I_GeV", "status"])
-        for v, t2, t4, mu, st in zip(res.values, res.tr2, res.tr4, res.mu_I, res.status):
-            w.writerow(list(v) + [t2, t4, mu, st])
+        header = list(res.couplings) + ["Tr_YYdag", "Tr_YYdag2", "mu_I_GeV", "status", "lam_meta"]
+        if reasons is not None:
+            header.append("stop_reason")
+        w.writerow(header)
+        for i, (v, t2, t4, mu, st, lm) in enumerate(zip(res.values, res.tr2, res.tr4, res.mu_I, res.status, lam_meta)):
+            row = list(v) + [t2, t4, mu, st, lm]
+            if reasons is not None:
+                row.append(reasons[i])
+            w.writerow(row)

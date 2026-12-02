@@ -34,12 +34,14 @@ def test_divergence_is_reported_not_raised():
     assert r.status in ("unstable", "nonperturbative") and r.mu_stop < 1e5
     r = run.run({"yL4N": 5.0}, 1e3)                  # above sqrt(4 pi) already at M
     assert r.status == "nonperturbative"
+    assert r.stop_reason == "coupling_limit"
 
     def blow_up(t, x):                                 # betas that produce NaN after 1 e-fold
         return np.full_like(x, np.nan) if t > np.log(1e4) else np.zeros_like(x)
     run.f_full = blow_up
     r = run.run({"yL4N": 0.5}, 1e3)
     assert r.status == "failed" and r.message
+    assert r.stop_reason == "integration_failure"
 
 
 def test_scan_boundaries_are_refined(tmp_path):
@@ -76,6 +78,7 @@ def test_g1_landau_pole_is_labelled():
     m = Model.from_dict({"fields": ["(3,2,7/6)", "(3b,2,-7/6)"], "include_sm_mixing": False})
     r = Runner(compute_betas(m), compute_betas(Model())).run({}, 2e2)
     assert r.status == "g1_nonpert" and r.mu_I is None
+    assert r.stop_reason == "loop_breakdown"
     assert r.coupling("lam")[np.isfinite(r.coupling("lam"))][-1] > 0
 
 
@@ -85,6 +88,7 @@ def test_running_continues_past_lambda_zero_and_finds_the_minimum():
     sm = compute_betas(Model())
     r = Runner(sm, sm).run({}, 1e30, SMInputs())
     assert r.status == "unstable" and r.mu_stop > 1e18
+    assert r.stop_reason == "upper_limit"
     assert -0.03 < r.lam_min < 0 and 1e15 < r.mu_min < 1e19
     lam = r.coupling("lam")
     assert np.nanmin(lam) == pytest.approx(r.lam_min, abs=1e-5)

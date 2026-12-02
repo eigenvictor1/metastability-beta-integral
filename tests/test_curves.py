@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from higgsflow.running.curves import TraceTask, join_ends, scaled_grid, seeds, trace
+from higgsflow.running.curves import TraceTask, join_ends, quartic_level_values, scaled_grid, seeds, trace
 
 
 class FakeRunner:
@@ -57,3 +57,28 @@ def test_mu_contour_ends_on_the_boundary():
     # no joint, since log10 μ_min never equals the level on this boundary
     joined = join_ends(curves + [c])
     assert len(joined[-1].y) == len(c.y)
+
+
+def test_quartic_contour_uses_event_minimum_and_requires_complete_running():
+    uv = 1e19
+    level = -0.08
+    values, complete = quartic_level_values(
+        [-0.079, -0.08, -0.09, -0.07], [-0.081, None, None, None],
+        [uv, 0.995 * uv, 1e16, uv], uv, level,
+    )
+    np.testing.assert_allclose(values, [-0.081, np.nan, -0.09, -0.07])
+    np.testing.assert_array_equal(complete, [True, False, False, True])
+
+    class TruncatedRunner:
+        numerics = SimpleNamespace(mu_max=uv)
+
+        def run(self, vals, M, inputs=None):
+            low = vals["y"] < 1
+            return SimpleNamespace(
+                lam_low=-0.07 if low else -0.09, lam_min=-0.07 if low else None,
+                mu_min=1e12 if low else None, mu_stop=uv if low else 1e16,
+            )
+
+    # A sign change here is only the perturbativity edge. It has no quartic equality.
+    task = _task("quartic_level", level, (0.5, 0.5), (2, -1), (6, 1))
+    assert trace(TruncatedRunner(), task) is None

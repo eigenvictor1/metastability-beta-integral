@@ -1,0 +1,38 @@
+{
+  "name": "new-new",
+  "meta_lambda": -0.06,
+  "meta_lambda_low": -0.08,
+  "defaults": {
+    "scan": {"y": {"logspace": [-1.3, 0.544, 60]}, "M": {"logspace": [2.3010299956639813, 7, 60]}},
+    "links": {"y": "all"},
+    "benchmarks": [{"y": 0.5, "M": 1000.0}, {"y": 0.5, "M": 1000000.0}],
+    "run": {"betas": "pyrate", "plots": true, "trace_range": [0.001, 1000.0], "y_label": "$y$"},
+    "trs": false
+  },
+  "models": [
+    {"name": "N_Delta1", "fields": ["N:(1,1,0)", "Delta1:(1,2,-1/2)", "Delta1c:(1,2,1/2)"], "include_sm_mixing": false},
+    {"name": "Sigma_Delta1", "fields": ["Sigma:(1,3,0)", "Delta1:(1,2,-1/2)", "Delta1c:(1,2,1/2)"], "include_sm_mixing": false},
+    {"name": "Sigma_V4", "fields": ["Sigma:(1,3,0)", "V:(1,4,1/2)", "Vb:(1,4,-1/2)"], "include_sm_mixing": false},
+    {"name": "M5_V4", "fields": ["M:(1,5,0)", "V:(1,4,1/2)", "Vb:(1,4,-1/2)"], "include_sm_mixing": false},
+    {"name": "M5_V6", "fields": ["M:(1,5,0)", "V:(1,6,1/2)", "Vb:(1,6,-1/2)"], "include_sm_mixing": false},
+    {"name": "M8_V8doublet", "fields": ["M:(8,1,0)", "V:(8,2,1/2)", "Vb:(8,2,-1/2)"], "include_sm_mixing": false},
+    {"name": "M8triplet_V8doublet", "fields": ["M:(8,3,0)", "V:(8,2,1/2)", "Vb:(8,2,-1/2)"], "include_sm_mixing": false},
+    {"name": "E_Delta1", "fields": ["E:(1,1,-1)", "Ec:(1,1,1)", "Delta1:(1,2,-1/2)", "Delta1c:(1,2,1/2)"], "include_sm_mixing": false},
+    {"name": "Delta3_E", "fields": ["Delta3:(1,2,-3/2)", "Delta3c:(1,2,3/2)", "E:(1,1,-1)", "Ec:(1,1,1)"], "include_sm_mixing": false},
+    {"name": "Sigma1_Delta1", "fields": ["Sigma1:(1,3,-1)", "Sigma1c:(1,3,1)", "Delta1:(1,2,-1/2)", "Delta1c:(1,2,1/2)"], "include_sm_mixing": false},
+    {"name": "Delta3_Sigma1", "fields": ["Delta3:(1,2,-3/2)", "Delta3c:(1,2,3/2)", "Sigma1:(1,3,-1)", "Sigma1c:(1,3,1)"], "include_sm_mixing": false},
+    {"name": "Delta1_Sigma1", "fields": ["Delta1:(1,2,1/2)", "Delta1c:(1,2,-1/2)", "Sigma1:(1,3,1)", "Sigma1c:(1,3,-1)"], "include_sm_mixing": false},
+    {"name": "Sigma1_V4_Y1_2", "fields": ["Sigma1:(1,3,-1)", "Sigma1c:(1,3,1)", "V:(1,4,1/2)", "Vb:(1,4,-1/2)"], "include_sm_mixing": false},
+    {"name": "Sigma1_V4_Y3_2", "fields": ["Sigma1:(1,3,-1)", "Sigma1c:(1,3,1)", "V:(1,4,3/2)", "Vb:(1,4,-3/2)"], "include_sm_mixing": false},
+    {"name": "U_Q1", "fields": ["U:(3,1,2/3)", "Uc:(3b,1,-2/3)", "Q1:(3,2,1/6)", "Q1c:(3b,2,-1/6)"], "include_sm_mixing": false},
+    {"name": "D_Q1", "fields": ["D:(3,1,-1/3)", "Dc:(3b,1,1/3)", "Q1:(3,2,1/6)", "Q1c:(3b,2,-1/6)"], "include_sm_mixing": false},
+    {"name": "U_Q7", "fields": ["U:(3,1,2/3)", "Uc:(3b,1,-2/3)", "Q7:(3,2,7/6)", "Q7c:(3b,2,-7/6)"], "include_sm_mixing": false},
+    {"name": "D_Q5", "fields": ["D:(3,1,-1/3)", "Dc:(3b,1,1/3)", "Q5:(3,2,-5/6)", "Q5c:(3b,2,5/6)"], "include_sm_mixing": false},
+    {"name": "T1_Q1", "fields": ["T1:(3,3,-1/3)", "T1c:(3b,3,1/3)", "Q1:(3,2,1/6)", "Q1c:(3b,2,-1/6)"], "include_sm_mixing": false},
+    {"name": "T1_Q5", "fields": ["T1:(3,3,-1/3)", "T1c:(3b,3,1/3)", "Q5:(3,2,-5/6)", "Q5c:(3b,2,5/6)"], "include_sm_mixing": false},
+    {"name": "Q1_T2", "fields": ["Q1:(3,2,1/6)", "Q1c:(3b,2,-1/6)", "T2:(3,3,2/3)", "T2c:(3b,3,-2/3)"], "include_sm_mixing": false},
+    {"name": "Q7_T2", "fields": ["Q7:(3,2,7/6)", "Q7c:(3b,2,-7/6)", "T2:(3,3,2/3)", "T2c:(3b,3,-2/3)"], "include_sm_mixing": false},
+    {"name": "sextets_Y0", "fields": ["V1:(6,1,0)", "V1b:(6b,1,0)", "V2:(6,2,1/2)", "V2b:(6b,2,-1/2)"], "include_sm_mixing": false},
+    {"name": "octets_V1_V2", "fields": ["V1:(8,1,1)", "V1b:(8,1,-1)", "V2:(8,2,1/2)", "V2b:(8,2,-1/2)"], "include_sm_mixing": false}
+  ]
+}

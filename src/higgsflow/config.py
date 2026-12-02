@@ -24,7 +24,9 @@
                                                    optional: trace plot, see TraceSpec
         }
       ],
-      "workers": 8                                 optional; processes (default 3/4 of the cores), 0 = all
+      "workers": 8,                                optional; processes (default 3/4 of the cores), 0 = all
+      "meta_lambda": -0.06,                        optional; metastable if the lowest λ stays above it
+      "meta_lambda_low": -0.08                     optional; a second, fainter line below it (orange between)
     }
 
 The scan is set in "defaults" only, so that every model of a file is scanned over the
@@ -47,6 +49,7 @@ from pathlib import Path
 import numpy as np
 
 from .running.boundary import SMInputs
+from .running.curves import META_LAMBDA
 from .running.scan import expand_links
 from .settings import Numerics
 from .theory.model import Model
@@ -111,6 +114,15 @@ class TraceSpec:
 
 BETA_SOURCES = ("native", "pyrate", "both")
 THRESHOLDS = ("one-loop", "tree")
+PLOT_TYPES = ("running", "inscale", "inscale-trs", "inscale-min", "inscale-lambdamin")
+DEFAULT_PLOT_TYPES = ("inscale-lambdamin",)
+
+
+def plot_types(value=DEFAULT_PLOT_TYPES) -> tuple[str, ...]:
+    """Validate the requested plot names (without theory suffix or extension)."""
+    if not isinstance(value, (list, tuple)) or any(name not in PLOT_TYPES for name in value):
+        raise ValueError(f"plot_types must be a list of names from {PLOT_TYPES}")
+    return tuple(dict.fromkeys(value))
 
 
 @dataclass
@@ -126,11 +138,15 @@ class RunSpec:
     betas      'native', 'pyrate' or 'both' (compare, and overlay in the plots)
     M          threshold mass if 'M' is neither scanned nor fixed
     workers    processes for the scan (None = all cores)
-    plots      write the two PDFs (data files are always written)
+    plots      enable PDF output (data files are always written)
+    plot_types PDFs to write; default: only inscale-lambdamin
     threshold  matching at M: 'one-loop' (running/threshold.py) or 'tree'
     trs        settings of the trace plot (None: not made)
     trace_range  range of the Tr((YY†)²) axis (log scale) of the instability maps
     y_label    label of that axis in the maps (LaTeX); None: Tr[(YY†)²]^(1/4)
+    colour_map colour the maps by log10 μ_I (shared colour bar inscale-colorbar.pdf); off by default
+    meta_lambda  metastable if the lowest λ stays above it (file-wide "meta_lambda", default -0.06)
+    meta_lambda_low  optional second, lower level (file-wide): a fainter line, orange between the two
     """
     model: Model
     scan: dict[str, np.ndarray]
@@ -143,12 +159,21 @@ class RunSpec:
     M: float = 1e3
     workers: int | None = 1
     plots: bool = True
+    plot_types: tuple[str, ...] = DEFAULT_PLOT_TYPES
     threshold: str = "one-loop"
     inputs: SMInputs = field(default_factory=SMInputs)
     numerics: Numerics = field(default_factory=Numerics)
     trs: TraceSpec | None = None
     trace_range: tuple[float, float] = (1e-3, 1e3)
     y_label: str | None = None
+    colour_map: bool = False
+    meta_lambda: float = META_LAMBDA
+    meta_lambda_low: float | None = None
+
+    def plot_settings(self) -> dict:
+        """Settings of the maps that replot takes from the model file."""
+        return {"y_label": self.y_label, "title": self.model.latex_title(), "colour_map": self.colour_map,
+                "plot_types": self.plot_types}
 
     def prepared(self) -> RunSpec:
         """Checked copy: scanned keys removed from ``fixed`` (scanned values win), links
@@ -161,6 +186,7 @@ class RunSpec:
             raise ValueError("scan one or two parameters (fix the rest with 'fixed')")
         return replace(
             self,
+            plot_types=plot_types(self.plot_types),
             fixed={k: v for k, v in self.fixed.items() if k not in self.scan},
             links=expand_links(self.links, self.model.new_yukawa_names()),
             examples=self.examples or default_examples(self.scan),
@@ -170,11 +196,14 @@ class RunSpec:
         """The settings as written to model.json."""
         return {"sm_inputs": self.inputs.as_dict(), "sm_couplings_at_Mt": self.inputs.couplings_at_mt(),
                 "loops": self.loops, "betas": self.betas, "threshold_M_default": self.M,
+                "plots": self.plots, "plot_types": list(self.plot_types),
                 "numerics": self.numerics.as_dict(),
                 "trs": None if self.trs is None else {"M": self.trs.M, "samples": self.trs.samples,
                                                       "range": list(self.trs.range)},
                 "scan": {k: list(map(float, v)) for k, v in self.scan.items()},
                 "trace_range": list(self.trace_range), "y_label": self.y_label,
+                "colour_map": self.colour_map, "meta_lambda": self.meta_lambda,
+                "meta_lambda_low": self.meta_lambda_low,
                 "fixed": self.fixed, "links": self.links or {}, "examples": self.examples,
                 "benchmarks": self.benchmarks}
 
@@ -216,9 +245,13 @@ def spec_from_dict(d: dict) -> RunSpec:
         M=float(run.get("M", 1e3)),
         workers=_workers(run.get("workers", 1)),
         plots=bool(run.get("plots", True)),
+        plot_types=plot_types(run.get("plot_types", DEFAULT_PLOT_TYPES)),
         threshold=run.get("threshold", "one-loop"),
         trace_range=_trace_range(run.get("trace_range", (1e-3, 1e3))),
         y_label=run.get("y_label"),
+        colour_map=bool(run.get("colour_map", False)),
+        meta_lambda=float(d.get("meta_lambda", META_LAMBDA)),
+        meta_lambda_low=None if d.get("meta_lambda_low") is None else float(d["meta_lambda_low"]),
         inputs=SMInputs(**d.get("sm_inputs", {})),
         numerics=Numerics.from_dict(d.get("numerics")),
         trs=TraceSpec.from_dict(d.get("trs")),
@@ -267,7 +300,13 @@ def study_from_dict(d: dict, default_name: str = "study") -> Study:
     with_scan = [e.get("name", f"model {i}") for i, e in enumerate(d["models"], 1) if "scan" in e]
     if with_scan:
         raise ValueError(f'"scan" is only allowed in "defaults", not in a model entry ({", ".join(with_scan)})')
-    return Study(d.get("name", default_name), [merge(defaults, e) for e in d["models"]],
+    entries = [merge(defaults, e) for e in d["models"]]
+    meta, low = float(d.get("meta_lambda", META_LAMBDA)), d.get("meta_lambda_low")
+    if low is not None and not float(low) < meta:
+        raise ValueError('"meta_lambda_low" must be below "meta_lambda"')
+    for e in entries:                       # file-wide: the λ that separates metastable from unstable
+        e["meta_lambda"], e["meta_lambda_low"] = meta, low
+    return Study(d.get("name", default_name), entries,
                  _workers(d["workers"]) if "workers" in d else default_workers())
 
 
