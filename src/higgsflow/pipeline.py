@@ -36,7 +36,15 @@ from .paths import short
 from .pyrate.compare import ComparisonReport, compare, map_conventions
 from .rge.engine import compute_betas
 from .rge.system import BetaSystem
-from .running.scan import NO_NEW_PHYSICS, SampleResult, ScanResult, resolve_params, run_samples, run_scan
+from .running.scan import (
+    NO_NEW_PHYSICS,
+    RUN_PHASES,
+    SampleResult,
+    ScanResult,
+    resolve_params,
+    run_samples,
+    run_scan,
+)
 from .running.solver import Runner, RunResult
 from .running.threshold import MassError, ThresholdMatching
 from .running.traces import TR4R, YukawaTraces, with_root_axis, with_trace_axis
@@ -83,18 +91,18 @@ def run_analysis(spec: RunSpec, *, run_name: str | None = None, results_root: st
     model = spec.model
     for w in model.check():
         log.warning(w)
-    run_folder = Path(results_root or default_results_root()) / (run_name or model.label())
-    folder = prepare_folder(model.label(), run_folder)
+    run_folder = Path(results_root or default_results_root()) / (run_name or model.namer_label())
+    folder = prepare_folder(model.namer_label(), run_folder)
     if announce:
-        log.info("results folder: %s", short(run_folder))
+        log.debug("results folder: %s", short(run_folder))
     if details:
         log.info("Yukawa couplings: %s", "; ".join(model.yukawa_invariants()))
 
     model.check_fixed()
     if announce:
-        log.info("%s", betas_text(spec))
+        log.debug("%s", betas_text(spec))
         for line in fixed_text(model):
-            log.info("%s", line)
+            log.debug("%s", line)
     systems, sm, report = compute_systems(model, spec.betas, spec.loops, pyrate_dir)
     steps = compute_steps(model, systems, spec.loops, pyrate_dir)
     runners, threshold_used = build_runners(spec, systems, sm, steps)
@@ -102,21 +110,36 @@ def run_analysis(spec: RunSpec, *, run_name: str | None = None, results_root: st
     a = Analysis(spec, folder, run_folder, systems, runners[main], threshold_used,
                  runs=run_points(runners[main], spec.examples or [], spec),
                  sm_run=runners[main].run({}, NO_NEW_PHYSICS, spec.inputs, sm_only=True),
-                 scan=_scan(runners[main], spec, f"{model.label()}: scanning"),
+                 scan=_scan(runners[main], spec, f"{model.namer_label()}: scanning"),
                  benchmarks=run_points(runners[main], spec.benchmarks, spec),
                  report=report)
     if spec.betas == "both":
         a.overlay_runs = run_points(runners["pyrate"], spec.examples or [], spec)
-        a.overlay_scan = _scan(runners["pyrate"], spec, f"{model.label()}: scanning (PyR@TE)")
+        a.overlay_scan = _scan(runners["pyrate"], spec, f"{model.namer_label()}: scanning (PyR@TE)")
     if spec.trs is not None and model.new_yukawa_names():
         a.samples = run_samples(runners[main], YukawaTraces(model), model.new_yukawa_names(), spec.trs.M,
                                 spec.trs.samples, spec.trs.range, spec.inputs, spec.workers,
-                                f"{model.label()}: sampling traces at fixed M", spec.meta_lambda,
+                                f"{model.namer_label()}: sampling traces at fixed M", spec.meta_lambda,
                                 spec.meta_lambda_low)
 
+    log.debug("%s", runs_text(a))
     write_results(a)
     log.debug("done: %s", short(folder))
     return a
+
+
+def runs_text(a: Analysis) -> str:
+    """The RG runs behind each plot: the maps (one scan, by phase; inscale, inscale-min and
+    inscale-lambdamin share it), the running plot (examples and the SM) and the trace plot."""
+    parts = []
+    for name, scan in (("maps", a.scan), ("PyR@TE maps", a.overlay_scan)):
+        if scan is not None and scan.runs:
+            detail = " + ".join(f"{RUN_PHASES[k]} {n}" for k, n in scan.runs.items() if n)
+            parts.append(f"{name} {sum(scan.runs.values())} ({detail})")
+    parts.append(f"running plot {len(a.runs) + len(a.overlay_runs) + 1}")
+    if a.samples is not None:
+        parts.append(f"trace plot {len(a.samples.status)}")
+    return "runs: " + ", ".join(parts)
 
 
 # --------------------------------------------------------------------------
@@ -154,7 +177,7 @@ def compute_systems(model: Model, betas: str, loops: int, pyrate_dir: str | Path
         log.debug("native vs PyR@TE agreement: %s (Yukawa map %s)",
                   "YES" if report.agree else "NO", report.calibration)
         if not report.agree:
-            _warn_disagree(model.label(), report)
+            _warn_disagree(model.namer_label(), report)
     return systems, sm, report
 
 
@@ -174,7 +197,7 @@ def betas_text(spec: RunSpec) -> str:
 
 def fixed_text(model: Model) -> list[str]:
     """One line per field with its own mass, and one for the singlet."""
-    out = [f"{f.name}{f.rep()} decouples at its own mass, {f.mass:.3g} GeV" for f in model.fixed_fields]
+    out = [f"{f.name}{f.namer_representation()} decouples at its own mass, {f.mass:.3g} GeV" for f in model.fixed_fields]
     if model.singlet is not None:
         sg = model.singlet
         ys = "2√λ_S M/m_S" if sg.yS is None else f"{sg.yS:g}"
@@ -221,7 +244,7 @@ def compute_steps(model: Model, systems: dict[str, BetaSystem], loops: int,
             native = out["native"][state] if "native" in systems else compute_betas(m, loops)
             rep = compare(native, bs)
             if not rep.agree:
-                _warn_disagree(model.label(), rep, f" (theory below threshold {state})")
+                _warn_disagree(model.namer_label(), rep, f" (theory below threshold {state})")
             _, _, bs = map_conventions(native, bs)
             out["pyrate"][state] = bs
     return out
@@ -289,14 +312,14 @@ PLOT_DATA_VERSION = 2
 def plot_data(a: Analysis) -> dict:
     """What the plots of an analysis show, ready to draw: titles, the example runs, and the
     scan with the Yukawa axis already shown as Tr((YY†)²)^(1/4) (if the scan has one)."""
-    theory = a.spec.model.label()
+    theory = a.spec.model.namer_label()
     traces = YukawaTraces(a.spec.model)
     scan = with_root_axis(with_trace_axis(a.scan, traces, a.spec.links, a.spec.M))
     overlay = (with_root_axis(with_trace_axis(a.overlay_scan, traces, a.spec.links, a.spec.M))
                if a.overlay_scan is not None else None)
     return {"version": PLOT_DATA_VERSION, "theory": theory,
-            "name": f"{theory}, {a.spec.model.fields_text()}",       # running and trace plot titles
-            "title": a.spec.model.latex_title(),                      # map titles (LaTeX)
+            "name": f"{theory}, {a.spec.model.namer_fields_text()}",       # running and trace plot titles
+            "title": a.spec.model.namer_latex_title(),                      # map titles (LaTeX)
             "runs": a.runs, "sm_run": a.sm_run, "overlay_runs": a.overlay_runs,
             "scan": scan, "overlay": overlay, "samples": a.samples,
             "limits": {TR4R: tuple(v ** 0.25 for v in a.spec.trace_range)},
@@ -317,7 +340,7 @@ def draw_plots(run_folder: Path, d: dict, backup: bool = True) -> None:
                          (running, inscale, trs, inscale_min, inscale_lammin)))
     if backup and backup_files(run_folder, [filenames[k] for k in selected
                                            if k != "inscale-trs" or d["samples"] is not None]):
-        log.info("%s: old plots moved to backup/", theory)
+        log.debug("%s: old plots moved to backup/", theory)
     if "running" in selected:
         plot_running(run_folder / running, d["runs"], d["sm_run"], d["overlay_runs"] or None,
                      title=f"{name}: running of λ")
@@ -377,15 +400,18 @@ def replot(run_folder: Path, only: list[str] | None = None,
         d = stored(data)
         d["color_range"] = color_range
         draw_plots(run_folder, d, backup=False)
-        log.info("%s: plots redrawn", theory)
+        log.debug("%s: plots redrawn", theory)
         drawn.append(theory)
     if drawn:
         from .output.plots import map_colorbar, map_legend
+        from .running.regions import CUTOFF_REGION
         if color_range is not None:
             map_colorbar(run_folder / COLORBAR, color_range)
-            log.info("colour bar of the maps: %s", short(run_folder / COLORBAR))
-        map_legend(run_folder / LEGEND)
-        log.info("legend of the map regions: %s", short(run_folder / LEGEND))
+            log.debug("colour bar of the maps: %s", short(run_folder / COLORBAR))
+        has_cutoff = any(c.kind == CUTOFF_REGION for data in files
+                         for c in (getattr(stored(data).get("scan"), "curves", None) or []))
+        map_legend(run_folder / LEGEND, include_cutoff=has_cutoff)
+        log.debug("legend of the map regions: %s", short(run_folder / LEGEND))
     return drawn
 
 

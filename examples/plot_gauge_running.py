@@ -21,6 +21,7 @@ import numpy as np
 from higgsflow.rge.engine import compute_betas
 from higgsflow.running.solver import Runner
 from higgsflow.running.threshold import ThresholdMatching
+from higgsflow.sm_inputs import M_PLANCK
 from higgsflow.theory import couplings as cp
 from higgsflow.theory.model import Model
 
@@ -31,7 +32,7 @@ INK, INK2, GRID = "#0b0b0b", "#52514e", "#e4e3df"
 SERIES = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300", "#6250d6", "#e34948"]
 GAUGE = [("g1", r"$g_1$"), ("g2", r"$g_2$"), ("g3", r"$g_3$")]
 ROOT = Path(__file__).resolve().parents[1]
-MU_MAX = 1.22e19
+MU_MAX = M_PLANCK
 
 
 def run(model: Model | None, M: float):
@@ -57,7 +58,8 @@ def _cap(ax, curves) -> None:
     for k, (mu, g, col, m) in enumerate(high):
         i = int(np.argmax(g > CAP))
         ax.text(0.40, 0.95 - 0.07 * k,
-                rf"${m.latex_title().strip('$').split(':')[0]}$ off scale: {g[-1]:.2g} at $\mu$ = {mu[-1]:.1e} GeV",
+                rf"${m.namer_latex_title().strip('$').split(':')[0]}$ off scale: "
+                rf"{g[-1]:.2g} at $\mu$ = {mu[-1]:.1e} GeV",
                 transform=ax.transAxes, ha="left", va="top", fontsize=7.5, color=col,
                 bbox=dict(facecolor="white", edgecolor="none", pad=1.5), zorder=5)
 
@@ -86,8 +88,8 @@ def main() -> None:
             for (name, _), ax in zip(GAUGE, ax_row):
                 ok = np.isfinite(g[name])
                 curves.setdefault(id(ax), []).append((mu[ok], g[name][ok], col, m))
-                ax.plot(mu[ok], g[name][ok], color=col, lw=2, label=f"${m.latex_title().strip('$')}$"
-                        if hasattr(m, "latex_title") else m.name)
+                ax.plot(mu[ok], g[name][ok], color=col, lw=2, label=f"${m.namer_latex_title().strip('$')}$"
+                        if hasattr(m, "namer_latex_title") else m.name)
                 if mu[-1] < 0.99 * MU_MAX:                     # running stopped before M_Pl
                     ax.plot(mu[ok][-1], g[name][ok][-1], "x", color=col, ms=6, mew=2)
             table.append([m.name, status, f"{mu[-1]:.4g}"] + [f"{g[n][np.isfinite(g[n])][-1]:.4g}" for n, _ in GAUGE])

@@ -6,6 +6,7 @@ theory   group theory, fields, models and the Yukawa-invariant search
 rge      native two-loop beta functions (tensors, general formulas, engine)
 pyrate   PyR@TE 3 bridge, installer and native-vs-PyR@TE comparison
 running  boundary conditions, RG solver with threshold, parameter scans
+sm_inputs  the physical inputs: measured SM parameters and the Planck mass
 output   results folder layout and plots
 """
 __version__ = "0.2.0"
@@ -20,11 +21,11 @@ _EXPORTS = {
     "run_analysis": ".pipeline",
     "compute_betas": ".rge.engine",
     "BetaSystem": ".rge.system",
-    "M_PLANCK": ".running.boundary",
+    "M_PLANCK": ".sm_inputs",
     "SMInputs": ".running.boundary",
     "Runner": ".running.solver",
-    "run_study": ".study",
-    "study_from_models": ".study",
+    "run_study": ".batch_runner",
+    "study_from_models": ".batch_runner",
     "WeylFermion": ".theory.fields",
     "Model": ".theory.model",
 }

@@ -56,15 +56,15 @@ class WeylFermion:
         """Dimension of the multiplet (colour x isospin), per copy."""
         return gt.su3_dim(self.su3) * self.su2
 
-    def label(self) -> str:
+    def namer_label(self) -> str:
         """File-system-safe label, e.g. '(3,2,1_6)'."""
         y = self.Y
         ys = str(y.numerator) if y.denominator == 1 else f"{y.numerator}_{y.denominator}"
-        return f"({gt.su3_label(self.su3)},{self.su2},{ys})"
+        return f"({gt.namer_su3_representation(self.su3)},{self.su2},{ys})"
 
-    def rep(self) -> str:
+    def namer_representation(self) -> str:
         """Representation for display, e.g. '(3,2,1/6)'."""
-        return f"({gt.su3_label(self.su3)},{self.su2},{self.Y})"
+        return f"({gt.namer_su3_representation(self.su3)},{self.su2},{self.Y})"
 
     @classmethod
     def from_spec(cls, spec: str | dict, default_name: str) -> WeylFermion:

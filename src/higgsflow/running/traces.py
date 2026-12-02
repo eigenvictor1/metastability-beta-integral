@@ -62,7 +62,7 @@ def with_trace_axis(scan: ScanResult, traces: YukawaTraces, links: dict | None,
     names = list(scan.axes)
     yuk = [n for n in names if n != "M"]
     if len(yuk) != 1:
-        log.info("trace axis needs one scanned Yukawa parameter (have %s): plot keeps the couplings", yuk)
+        log.debug("trace axis needs one scanned Yukawa parameter (have %s): plot keeps the couplings", yuk)
         return scan
     p = yuk[0]
     a = names.index(p)

@@ -39,9 +39,9 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 
-def compact_fields(model: Model) -> str:
+def namer_compact_fields(model: Model) -> str:
     """Short text of the new fields, e.g. 'L4(1,2,-1_2) + 3xN(1,1,0)' (summary column)."""
-    return " + ".join((f"{f.copies}x" if f.copies > 1 else "") + f"{f.name}{f.label()}"
+    return " + ".join((f"{f.copies}x" if f.copies > 1 else "") + f"{f.name}{f.namer_label()}"
                       for f in model.new_fields)
 
 
@@ -63,7 +63,7 @@ def process_model(entry: dict, index: int, results_root: str | None = None, work
         spec = replace(spec_from_dict(entry), workers=workers)
         row.update(_model_columns(spec.model))
         if header:
-            _header(index, total, spec.model.label())
+            _header(index, total, spec.model.namer_label())
         a = run_analysis(spec, run_name=run_name, results_root=results_root, announce=False, details=header)
         row.update(_result_columns(a))
     except EXPECTED_ERRORS as exc:
@@ -80,7 +80,7 @@ def _announce(name: str, entries: list[dict], root: Path) -> None:
     """Log once, before the first model: where the results go and which beta functions are used."""
     from .pipeline import betas_text, fixed_text
 
-    log.info("results folder: %s", short(root / name))
+    log.debug("results folder: %s", short(root / name))
     lines: list[str] = []
     for e in entries:
         try:
@@ -89,18 +89,19 @@ def _announce(name: str, entries: list[dict], root: Path) -> None:
             continue
         lines += [x for x in [betas_text(spec), *fixed_text(spec.model)] if x not in lines]
     for line in lines:
-        log.info("%s", line)
+        log.debug("%s", line)
 
 
 def _header(index: int, total: int | None, label: str) -> None:
-    """A separator line in the log where a new model starts: ── [2/13] Sigma_X5 ───…"""
-    head = f"── [{index}/{total or '?'}] {label} "
+    """A separator line in the log where a new model starts, with the time it starts (the only
+    timestamp of the model): ── [2/13] Sigma_X5  14:07:12 ───…"""
+    head = f"── [{index}/{total or '?'}] {label}  {datetime.now():%H:%M:%S} "
     log.info("\n%s", head + "─" * max(3, HEADER_WIDTH - len(head)), extra={"plain": True})
 
 
 def _model_columns(m: Model) -> dict:
     """Summary columns that depend only on the model: names, fields, Yukawas, anomalies, warnings."""
-    return dict(name=m.name or "", label=m.label(), fields=compact_fields(m),
+    return dict(name=m.name or "", label=m.namer_label(), fields=namer_compact_fields(m),
                 yukawas=";".join(m.new_yukawa_names()), n_yukawas=len(m.new_yukawa_names()),
                 anomaly_free=all(v == 0 for v in m.anomalies().values()),
                 warnings=" | ".join(m.check()))
@@ -132,7 +133,7 @@ def run_study(study: Study, results_root: str | Path | None = None, workers: int
     root = Path(results_root or default_results_root())
     workers = study.workers if workers is None else workers
     ncpu = min(workers or os.cpu_count() or 1, os.cpu_count() or 1)     # never more than the cores
-    entries = _unique_labels(study.entries)
+    entries = namer_unique_model_labels(study.entries)
     n = len(entries)
     rows: list[dict] = []
     _announce(study.name, entries, root)
@@ -147,7 +148,7 @@ def run_study(study: Study, results_root: str | Path | None = None, workers: int
     out = root / study.name
     out.mkdir(parents=True, exist_ok=True)
     if backup_files(out, ("summary.csv", "summary.json")):
-        log.info("old summary moved to backup/")
+        log.debug("old summary moved to backup/")
     path = out / "summary.csv"
     keys = []
     for r in rows:
@@ -168,7 +169,7 @@ def run_study(study: Study, results_root: str | Path | None = None, workers: int
         for e in coloured:
             try:
                 s = spec_from_dict(e)
-                settings[s.model.label()] = s.plot_settings()
+                settings[s.model.namer_label()] = s.plot_settings()
             except Exception:  # noqa: BLE001 - an invalid entry was reported already
                 continue
         replot(out, only=list(settings), settings=settings)
@@ -235,28 +236,28 @@ def precompute_betas(entries: list[dict], ncpu: int) -> None:
     todo = sorted(jobs.values(), key=lambda j: -len(j[0].components()))
     gb = _available_gb()
     nproc = min(len(todo), ncpu, max(1, int(gb / BETA_JOB_GB)) if gb else max(1, ncpu // 2))
-    log.info("computing the beta functions of %d theories on %d processes (cached afterwards)",
+    log.debug("computing the beta functions of %d theories on %d processes (cached afterwards)",
              len(todo), nproc)
     t0 = time.time()
     with ProcessPoolExecutor(max_workers=nproc) as ex:
         futs = {ex.submit(_beta_job, m, loops): m for m, loops in todo}
         for k, f in enumerate(as_completed(futs), 1):
             m = futs[f]
-            label = m.label() if m.new_fields else "SM"
+            label = m.namer_label() if m.new_fields else "SM"
             try:
-                log.info("  betas [%d/%d] %s: %.0f s", k, len(todo), label, f.result())
+                log.debug("  betas [%d/%d] %s: %.0f s", k, len(todo), label, f.result())
             except Exception as exc:  # noqa: BLE001 - the model reports it again when it runs
                 log.warning("  betas [%d/%d] %s failed: %s", k, len(todo), label, exc)
-    log.info("beta functions done in %.0f s", time.time() - t0)
+    log.debug("beta functions done in %.0f s", time.time() - t0)
 
 
-def _unique_labels(entries: list[dict]) -> list[dict]:
+def namer_unique_model_labels(entries: list[dict]) -> list[dict]:
     """Give entries with identical labels distinct names (<label>_2, _3, ...) so folders don't clash."""
     seen: dict[str, int] = {}
     out = []
     for e in entries:
         try:
-            label = spec_from_dict(e).model.label()
+            label = spec_from_dict(e).model.namer_label()
         except EXPECTED_ERRORS:    # invalid entry: process_model will report it
             out.append(e)
             continue

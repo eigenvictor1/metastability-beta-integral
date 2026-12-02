@@ -62,7 +62,7 @@ def parse_su2(label) -> int:
     return dim
 
 
-def su3_label(pq: tuple[int, int]) -> str:
+def namer_su3_representation(pq: tuple[int, int]) -> str:
     """Short, file-system-safe label for an SU(3) irrep."""
     for name, val in _SU3_NAMES.items():
         if val == pq and name in ("1", "3", "3b", "6", "6b", "8", "10", "10b", "15", "15b", "27"):

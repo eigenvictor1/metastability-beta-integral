@@ -121,7 +121,7 @@ def limits(names) -> np.ndarray:
     return np.array([get(n).limit for n in names])
 
 
-def latex(name: str) -> str:
+def namer_coupling_label(name: str) -> str:
     """Plot label ($...$) of a coupling; unknown names are returned unchanged."""
     try:
         return f"${get(name).latex}$"

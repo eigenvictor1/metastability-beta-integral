@@ -1,4 +1,4 @@
-"""Numerical settings, in one place.
+"""RG integration and plotting settings.
 
 ``Numerics`` controls the integration and can be set per model in the JSON file
 (key "numerics", e.g. {"rtol": 1e-10}); the plot constants are fixed here.
@@ -7,7 +7,12 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass, fields
 
-from .running.boundary import M_PLANCK
+from .sm_inputs import M_PLANCK
+
+
+PLOT_DPI = 300      # Output resolution in dots per inch for raster images and rasterized figure elements.
+MAP_GRID = 400      # Number of interpolation grid points along each axis of a 2D map.
+
 
 
 @dataclass(frozen=True)
@@ -19,8 +24,7 @@ class Numerics:
     mu_max: float = M_PLANCK           # upper end of the running (GeV)
     max_rhs_calls: int = 200_000       # a run needing more beta evaluations is 'failed'
     boundary_steps: int = 8            # bisection steps locating region boundaries in scans (0 = off)
-    trace_curves: bool = True          # 2D scans: trace the stable boundary, the metastability line
-                                       # and the μ_I contours point by point (running/curves.py)
+    trace_curves: bool = True          # 2D scans: trace μ_I contours, then search stability and cutoff boundaries
 
     @classmethod
     def from_dict(cls, d: dict | None) -> Numerics:
@@ -35,13 +39,3 @@ class Numerics:
     def as_dict(self) -> dict[str, float]:
         """The settings as a dict (for model.json)."""
         return asdict(self)
-
-
-# Plots
-PLOT_DPI = 300                         # resolution of rasterised parts (colour maps)
-MAP_GRID = 400                         # 2D maps are interpolated on MAP_GRID x MAP_GRID points
-
-# Threshold matching: c4 is the h^4 coefficient of a polynomial fit of V_heavy(h)
-C4_FIT_H = (0.004, 0.06, 40)           # h/M range and number of points
-C4_FIT_ORDER = 5                       # fit in h^2, h^4, ..., h^(2*order)
-MATCH_ITERATIONS = 3                   # fixed-point iterations of the matching (top mixing)

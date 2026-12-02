@@ -3,7 +3,7 @@
     higgsflow run models/seesaw_typeI.json [--betas both] [--workers 0] [--trs | --no-trs]
     higgsflow yukawas models/seesaw_typeI.json       list the gauge-invariant Yukawas
     higgsflow gauge-running models/mixed.json [--M 1e3]   two-loop gauge curves and Yukawa bands
-    higgsflow metastability models/mixed.json      combined two-loop quartic contours
+    higgsflow stability models/mixed.json          combined two-loop quartic contours
     higgsflow betas models/leptons.json [--source both] [--latex out.tex]
     higgsflow install-pyrate
 """
@@ -19,21 +19,22 @@ from .paths import short
 
 
 class _Formatter(logging.Formatter):
-    """Time + message; the level only for warnings and errors; records with plain=True
-    (the header of each model) are written as they are."""
+    """The message alone, with the level for warnings and errors. No time: the only timestamp
+    is the one in the header of each model (study._header); records with plain=True are
+    written as they are."""
 
     def format(self, record: logging.LogRecord) -> str:
         if getattr(record, "plain", False):
             return record.getMessage()
-        self._style._fmt = ("%(asctime)s %(levelname)s: %(message)s" if record.levelno >= logging.WARNING
-                            else "%(asctime)s %(message)s")
+        self._style._fmt = ("%(levelname)s: %(message)s" if record.levelno >= logging.WARNING
+                            else "%(message)s")
         return super().format(record)
 
 
 def _setup_logging(verbose: bool):
     """Log to the terminal: INFO by default, DEBUG with -v."""
     handler = logging.StreamHandler()
-    handler.setFormatter(_Formatter(datefmt="%H:%M:%S"))
+    handler.setFormatter(_Formatter())
     logging.basicConfig(level=logging.DEBUG if verbose else logging.INFO, handlers=[handler])
 
 
@@ -54,9 +55,9 @@ def _study(a):
 
 
 def cmd_run(a):
-    """`higgsflow run`: analyse every model of the file; prints the path of summary.csv."""
-    from .study import run_study
-    print(short(run_study(_study(a), workers=a.workers)))
+    """`higgsflow run`: analyse every model of the file (the "done" line gives summary.csv)."""
+    from .batch_runner import run_study
+    run_study(_study(a), workers=a.workers)
     return 0
 
 
@@ -69,7 +70,7 @@ def cmd_replot(a):
         from .paths import results_root
         study = config.load(target)
         target = results_root() / study.name
-        settings = {s.model.label(): s.plot_settings() for s in study.specs()}
+        settings = {s.model.namer_label(): s.plot_settings() for s in study.specs()}
     if not target.is_dir():
         print(f"no results folder {short(target)}")
         return 1
@@ -82,7 +83,7 @@ def cmd_yukawas(a):
     """`higgsflow yukawas`: list the gauge-invariant Yukawa operators of each model, and warnings."""
     for spec in _study(a).specs():
         m = spec.model
-        print(m.label())
+        print(m.namer_label())
         for line in m.yukawa_invariants():
             print("  " + line)
         for w in m.check():
@@ -98,45 +99,42 @@ def cmd_gauge_running(a):
                                mu_min=a.mu_min, mu_max=a.mu_max, n_points=a.points,
                                two_loop=a.two_loop, y_points=a.y_points,
                                y_parameter=a.y_parameter, beta_source=a.betas)
-    print(short(folder))
     if a.open_plots:
         _open_plot(folder / "gauge-running.pdf")
     return 0
 
 
-def cmd_metastability(a):
+def cmd_stability(a):
     """Draw the two-loop quartic contours of a study on one canvas."""
     from dataclasses import replace
 
-    from .output.metastability import write_metastability_study
+    from .batch_runner import namer_unique_model_labels
+    from .output.stability import write_stability_study
     from .paths import results_root
-    from .study import _unique_labels
 
     log = logging.getLogger(__name__)
     try:
         study = config.load(a.file)
-        specs = replace(study, entries=_unique_labels(study.entries)).specs()
+        specs = replace(study, entries=namer_unique_model_labels(study.entries)).specs()
         model_count = len(specs)
         if a.only:
-            unknown = set(a.only) - {spec.model.label() for spec in specs}
+            unknown = set(a.only) - {spec.model.namer_label() for spec in specs}
             if unknown:
                 raise ValueError(f"unknown model label(s): {', '.join(sorted(unknown))}")
-            specs = [spec for spec in specs if spec.model.label() in a.only]
+            specs = [spec for spec in specs if spec.model.namer_label() in a.only]
         workers = study.workers if a.workers is None else a.workers or None
         if workers is not None and workers < 1:
             raise ValueError("workers must be positive, or 0 to use all cores")
         specs = [replace(spec, workers=workers) for spec in specs]
         if len(specs) == 1:
-            filename = f"metastability-{specs[0].model.label()}.pdf"
+            filename = f"stability-{specs[0].model.namer_label()}.pdf"
         else:
-            filename = "metastability.pdf" if len(specs) == model_count else "metastability-selected.pdf"
+            filename = "stability.pdf" if len(specs) == model_count else "stability-selected.pdf"
         path = Path(a.out) if a.out else results_root() / study.name / filename
-        failed = write_metastability_study(specs, path, level=a.level)
+        failed = write_stability_study(specs, path, level=a.level)
     except (OSError, ValueError) as exc:
-        log.error("metastability: %s", exc)
+        log.error("stability: %s", exc)
         return 2
-    if failed < len(specs):
-        print(short(path))
     return int(failed > 0)
 
 
@@ -166,7 +164,7 @@ def cmd_betas(a):
     ok = True
     for k, spec in enumerate(_study(a).specs()):
         m = spec.model
-        print(f"# {m.label()}")
+        print(f"# {m.namer_label()}")
         systems, _, report = compute_systems(m, a.source, spec.loops)
         if report is not None:
             print(report.to_markdown())
@@ -230,13 +228,13 @@ def main(argv=None) -> int:
                    help="two-loop beta source (default: native)")
     g.set_defaults(fn=cmd_gauge_running)
 
-    m = sub.add_parser("metastability", help="overlay the two-loop quartic contours of a study")
+    m = sub.add_parser("stability", help="overlay the two-loop quartic contours of a study")
     m.add_argument("file", help="the model file (.json), with a scan of M and one Yukawa parameter")
     m.add_argument("--only", nargs="+", metavar="MODEL", help="plot only these models (default: all)")
     m.add_argument("--level", type=float, default=-0.08, help="quartic contour level (default: -0.08)")
     m.add_argument("--workers", type=int, help="processes (default from model file, 0 = all cores)")
     m.add_argument("--out", help="override the default PDF path under results/<study>/")
-    m.set_defaults(fn=cmd_metastability)
+    m.set_defaults(fn=cmd_stability)
 
     y = sub.add_parser("yukawas", help="list the gauge-invariant Yukawa couplings of each model")
     y.add_argument("file")

@@ -35,6 +35,7 @@ On the stable side the contour function is continued with the limit of μ_I at t
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -66,14 +67,37 @@ def meta_value(lam_low, lam_min, mu_stop, mu_max):
     return out if out.ndim else float(out)
 
 
-def quartic_level_values(lam_low, lam_min, mu_stop, mu_max, level):
-    """Lowest λ including resolved stationary points. Incomplete runs only give a
-    sign when they already went below the level, and cannot certify a contour point."""
-    lowest = np.fmin(np.asarray(lam_low, dtype=float), np.asarray(lam_min, dtype=float))
-    complete = np.isclose(mu_stop, mu_max, rtol=1e-12, atol=0)
-    return np.where(complete | (lowest < level), lowest, np.nan), complete
+def quartic_level_point(r, mu_max: float, level: float) -> tuple[float, str]:
+    """(value, status) of one run for the stability contour, value = the λ compared with level.
+
+    - 'no_minimum': λ is negative and lowest where the running ended (still falling there: no
+      β_λ = 0 before the end, whether the run reached mu_max or stopped at a non-perturbative
+      coupling). The point is unstable, however small |λ| is there: value = level - 1.
+    - 'complete': λ has its lowest value before the end, and the run reached mu_max, or stopped
+      at least MINIMUM_MARGIN (in μ) above a resolved minimum (β_λ = 0) that is the lowest λ:
+      value = that lowest λ.
+    - 'incomplete': otherwise; the value is only kept when already below the level, else NaN."""
+    if r.lam_low is None:
+        return np.nan, "incomplete"
+    lam = r.coupling(QUARTIC)
+    finite = np.flatnonzero(np.isfinite(lam))
+    if (finite.size and np.nanargmin(lam) == finite[-1] and lam[finite[-1]] < 0
+            and (r.lam_min is None or r.lam_min >= r.lam_low)):
+        return level - 1.0, "no_minimum"
+    lowest = r.lam_low if r.lam_min is None else min(r.lam_low, r.lam_min)
+    if np.isclose(r.mu_stop, mu_max, rtol=1e-12, atol=0):
+        return lowest, "complete"
+    if (r.lam_min is not None and r.lam_min <= r.lam_low + 1e-12 and r.mu_min is not None
+            and r.mu_stop >= MINIMUM_MARGIN * r.mu_min):
+        return r.lam_min, "complete"
+    return (lowest if lowest < level else np.nan), "incomplete"
+
+
+MINIMUM_MARGIN = 10.0        # a minimum of λ this far (factor in μ) below where an incomplete run
+                             # stopped is taken as resolved (see quartic_level_point)
 
 XTOL = 2e-5                  # root tolerance, in units of the scanned range (plot width/height)
+FTOL = 1e-12                 # |F| at or below this is on the curve (rounding of an exact zero)
 H_START = 0.01               # first step
 H_MIN = 2e-4                 # steps below this end the curve
 H_MAX = 0.03                 # longest step
@@ -102,6 +126,9 @@ class Curve:
     aux: np.ndarray
     ends: tuple[str, str] = ("range", "range")
     runs: int = 0
+    at_end: np.ndarray | None = None   # 'quartic_level' from level_roots: per point, whether the
+                                       # boundary is where λ's minimum leaves the running range
+    mu_I: np.ndarray | None = None     # 'quartic_level' from level_roots: μ_I (GeV) per point
 
 
 @dataclass
@@ -127,6 +154,8 @@ class _Field:
         self.runner, self.task = runner, task
         self.cache: dict[tuple[float, float], tuple[float, str, float]] = {}
         self.runs = 0
+        self.on_run: Callable[[], None] | None = None     # called after every run (live counters)
+        self.mu_I: dict[tuple[float, float], float] = {}   # μ_I of each run ('quartic_level')
 
     def params(self, p: np.ndarray) -> tuple[float, float]:
         """(y, M) at the scaled point p."""
@@ -146,17 +175,19 @@ class _Field:
         vals, M = resolve_params({**t.fixed, t.yname: y, "M": M}, t.links, t.M_default)
         r = self.runner.run(vals, M, t.inputs)
         self.runs += 1
+        if self.on_run is not None:
+            self.on_run()
         lim = r.mu_min if r.mu_min is not None else r.mu_stop
         aux = float(np.log10(lim)) if lim and lim > 0 else np.nan
         if t.kind == "quartic_level":
-            value, complete = quartic_level_values(
-                r.lam_low, r.lam_min, r.mu_stop, self.runner.numerics.mu_max, t.level)
-            if complete and r.lam_low is not None:
+            value, status = quartic_level_point(r, self.runner.numerics.mu_max, t.level)
+            if status == "complete":
                 # The output grid includes both sides of each threshold and the UV endpoint.
                 # Use the beta-zero event when it is at least as deep as those samples.
                 if r.lam_min is None or r.lam_min > r.lam_low:
                     aux = float(r.t[np.nanargmin(r.coupling(QUARTIC))] / np.log(10))
-            out = (float(value) - t.level, "complete" if complete else "incomplete", aux)
+            self.mu_I[key] = np.nan if r.mu_I is None else float(r.mu_I)
+            out = (float(value) - t.level, status, aux)
         elif r.status not in VALID or r.lam_low is None:
             out = (np.nan, r.status, aux)
         elif t.kind == "lam_low" and t.level == 0:
@@ -188,7 +219,7 @@ def _root_along(F: _Field, p: np.ndarray, d: np.ndarray, slope: float | None, sm
     xtol = 1e-8 if F.task.kind == "quartic_level" else XTOL
     if not np.isfinite(f0):
         return None
-    if f0 == 0:
+    if abs(f0) <= FTOL:                # already on the curve (e.g. an exact prediction on a straight piece)
         return p, slope or 1.0
     s_prev, f_prev = 0.0, f0
     if slope is None or not np.isfinite(slope) or slope == 0:
@@ -210,7 +241,7 @@ def _root_along(F: _Field, p: np.ndarray, d: np.ndarray, slope: float | None, sm
         if not np.isfinite(f):
             s *= 0.5
             continue
-        if f == 0:
+        if abs(f) <= FTOL:
             return p + s * d, slope
         if f * f0 < 0:                 # bracketed between 0 and s
             a, b = (0.0, s) if s > 0 else (s, 0.0)
@@ -435,3 +466,153 @@ def join_ends(curves: list[Curve]) -> list[Curve]:
                 aux.insert(k, c.level)
         out.append(Curve(c.kind, c.level, np.array(y), np.array(M), np.array(aux), c.ends, c.runs))
     return out
+
+
+# --------------------------------------------------------------------------
+# Level curves as roots in y at fixed M (the stability contours)
+# --------------------------------------------------------------------------
+
+BRACKET_SAMPLES = 12         # samples in log y that look for every root at the first M of a chain
+ROOT_XTOL = 1e-7             # root tolerance in y, in units of the scanned log range
+JOIN_DV = 0.1                # roots at neighbouring M further apart than this (scaled log y) are not joined
+
+
+def level_roots(runner: Runner, task: TraceTask, us: list[float], *,
+                on_run: Callable[[], None] | None = None,
+                on_mass: Callable[[], None] | None = None) -> tuple[list[list[tuple[float, float]]], int]:
+    """Roots of the task's function in y at each fixed M of a chain of increasing masses.
+
+    us: scaled log M of the chain. Returns, for each M, the roots as (v, (aux, edge, mu_I)) with v the scaled
+    log y in [0, 1], and the number of runs. At the first M (and whenever a root cannot be
+    followed) the y range is sampled at BRACKET_SAMPLES points and every sign change refined
+    by Brent's method. At the next M each root is predicted by linear extrapolation in log M,
+    one secant step with the previous slope brackets it, and Brent refines it: about five runs
+    per root and mass. Contour points are crossings of λ_min = level, or the jump where λ's
+    minimum leaves the running range (see quartic_level_point).
+    on_run / on_mass: called after every run and every finished mass (live progress)."""
+    F = _Field(runner, task)
+    F.on_run = on_run
+
+    def f(u: float, v: float) -> float:
+        return F(np.array([u, v]))[0]
+
+    def point(u: float, v: float, edge: bool) -> tuple[float, tuple[float, bool, float]]:
+        aux = F(np.array([u, v]))[2]
+        return v, (aux, edge, F.mu_I.get((round(float(u), 12), round(float(v), 12)), np.nan))
+
+    def root(u: float, a: float, fa: float, b: float) -> tuple[float, tuple[float, bool, float]] | None:
+        """The crossing in [a, b]: λ_min = level, or the jump where λ's minimum leaves the
+        running range (one side 'no_minimum'); there, the point on the side with the minimum."""
+        v = brentq(lambda x: _finite(f(u, x), fa), min(a, b), max(a, b), xtol=ROOT_XTOL)
+        value, status, _ = F(np.array([u, v]))
+        if status == "complete" and abs(value) <= 1e-4:
+            return point(u, v, False)
+        sides = [(w, *F(np.array([u, w]))[:2]) for w in (v - 3 * ROOT_XTOL, v + 3 * ROOT_XTOL)]
+        kinds = {st for _, _, st in sides}
+        if kinds == {"complete", "no_minimum"} or (status == "no_minimum" and "complete" in kinds):
+            w = next(w for w, val, st in sides if st == "complete" and val >= 0) \
+                if any(st == "complete" and val >= 0 for _, val, st in sides) else None
+            if w is not None:
+                return point(u, w, True)
+        return None
+
+    def scan_all(u: float) -> list[tuple[float, float, float]]:
+        vs = np.linspace(0.0, 1.0, BRACKET_SAMPLES)
+        fs = [f(u, v) for v in vs]
+        out = []
+        for a, b, fa, fb in zip(vs[:-1], vs[1:], fs[:-1], fs[1:]):
+            if np.isfinite(fa) and np.isfinite(fb) and fa * fb < 0:
+                r = root(u, a, fa, b)
+                if r is not None:
+                    out.append((*r, (fb - fa) / (b - a)))
+        return out
+
+    def follow(u: float, hist: list[tuple[float, float]], slope: float) -> tuple[float, float, float] | None:
+        """Root near the extrapolation of a branch's last points hist = [(u, v), ...]."""
+        (u1, v1) = hist[-1]
+        v_pred = v1 if len(hist) < 2 else v1 + (v1 - hist[-2][1]) * (u - u1) / (u1 - hist[-2][0])
+        if not -MARGIN < v_pred < 1 + MARGIN:
+            return None
+        f0 = f(u, v_pred)
+        if not np.isfinite(f0):
+            return None
+        if f0 == 0:
+            return (*point(u, v_pred, False), slope)
+        step = -1.3 * f0 / slope if np.isfinite(slope) and slope != 0 else 0.01
+        step = float(np.clip(step, -0.1, 0.1)) or 0.01
+        if abs(step) < 1e-4:
+            step = np.copysign(1e-4, step)
+        for _ in range(6):
+            v = v_pred + step
+            fv = f(u, v)
+            if np.isfinite(fv) and fv * f0 < 0:
+                r = root(u, v_pred, f0, v)
+                return None if r is None else (*r, (fv - f0) / step)
+            step *= 2
+            if abs(step) > 0.3:
+                break
+        return None
+
+    results: list[list[tuple[float, float]]] = []
+    branches: list[tuple[list[tuple[float, float]], float]] = []      # (history, slope)
+    for u in us:
+        found = None
+        if branches:
+            found = []
+            for hist, slope in branches:
+                r = follow(u, hist, slope)
+                if r is None:
+                    found = None
+                    break
+                found.append((r, hist))
+        if found is None:
+            roots = scan_all(u)
+            branches = [([(u, v)], s) for v, _, s in roots]
+            results.append([(v, aux) for v, aux, _ in roots])
+            if on_mass is not None:
+                on_mass()
+            continue
+        kept, new = [], []
+        for (v, aux, s), hist in sorted(found, key=lambda item: item[0][0]):
+            if kept and abs(v - kept[-1][0]) < 10 * ROOT_XTOL:
+                continue                     # two branches met: keep one
+            if not 0.0 <= v <= 1.0:
+                continue
+            kept.append((v, aux))
+            new.append(((hist + [(u, v)])[-2:], s))
+        results.append(kept)
+        branches = new
+        if on_mass is not None:
+            on_mass()
+    return results, F.runs
+
+
+def join_roots(task: TraceTask, us: list[float], roots: list[list[tuple[float, float]]]) -> list[Curve]:
+    """Curves from the roots at each M: each root joined to the nearest unclaimed root at the
+    previous M within JOIN_DV; a curve ends where its root disappears."""
+    F = _Field.__new__(_Field)
+    F.task = task
+    active: list[list[tuple[float, float, float]]] = []        # points (u, v, aux)
+    done: list[list[tuple[float, float, float]]] = []
+    for u, rs in zip(us, roots):
+        free = list(range(len(active)))
+        nxt = []
+        for v, aux in rs:
+            best = min(free, key=lambda k: abs(active[k][-1][1] - v), default=None)
+            if best is not None and abs(active[best][-1][1] - v) <= JOIN_DV:
+                free.remove(best)
+                nxt.append(active[best] + [(u, v, aux)])
+            else:
+                nxt.append([(u, v, aux)])
+        done += [active[k] for k in free]
+        active = nxt
+    done += active
+    curves = []
+    for pts in done:
+        if len(pts) < 2:
+            continue
+        yM = np.array([F.params(np.array([u, v])) for u, v, _ in pts])
+        curves.append(Curve(task.kind, task.level, yM[:, 0], yM[:, 1],
+                            np.array([a[0] for *_, a in pts]), at_end=np.array([a[1] for *_, a in pts]),
+                            mu_I=np.array([a[2] for *_, a in pts])))
+    return curves

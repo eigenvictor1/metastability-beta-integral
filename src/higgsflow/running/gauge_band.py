@@ -162,7 +162,7 @@ def two_loop_gauge_running(spec: RunSpec, M: float, *, mu_min: float = 1e2,
         raise ValueError("Yukawa values must be a nonempty vector in [0, sqrt(4*pi)]")
     points = [{**fixed, **{name: weight * float(value) for name, weight in targets.items()}}
               for value in y]
-    log.debug("%s: preparing two-loop gauge running (%d Yukawa samples)", model.label(), len(y))
+    log.debug("%s: preparing two-loop gauge running (%d Yukawa samples)", model.namer_label(), len(y))
     systems, sm, _ = compute_systems(model, beta_source, 2)
     steps = compute_steps(model, systems, 2)
     runners, threshold = build_runners(replace(spec, loops=2, betas=beta_source, numerics=numerics),
@@ -170,14 +170,16 @@ def two_loop_gauge_running(spec: RunSpec, M: float, *, mu_min: float = 1e2,
     runner = runners[beta_source]
     sm_run = runner.run({}, 1e30, spec.inputs, sm_only=True)
     runs, cache = [], {}
-    progress = _Progress(len(y), f"{model.label()}: scanning")
+    n_runs = [0]                          # runs so far (repeated points come from the cache)
+    progress = _Progress(len(y), f"{model.namer_label()}: scanning", lambda: n_runs[0])
     try:
         for value, params in zip(y, points):
             key = tuple(sorted(params.items()))
             if key not in cache:
                 run = runner.run(params, M, spec.inputs)
+                n_runs[0] += 1
                 if run.status == "failed" or run.message:
-                    raise RuntimeError(f"{model.label()}: two-loop run at {y_parameter}={value:g} failed: "
+                    raise RuntimeError(f"{model.namer_label()}: two-loop run at {y_parameter}={value:g} failed: "
                                        f"{run.message or run.status}")
                 cache[key] = run
             runs.append(cache[key])

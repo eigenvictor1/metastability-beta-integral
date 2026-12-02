@@ -13,9 +13,10 @@ import shutil
 import sys
 import time
 from collections.abc import Callable, Iterator
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, as_completed, wait
 from dataclasses import dataclass, replace
 from itertools import product
+from typing import Any
 
 import numpy as np
 
@@ -26,14 +27,16 @@ from .curves import (
     Curve,
     TraceTask,
     join_ends,
+    join_roots,
+    level_roots,
     meta_value,
     mu_levels,
-    quartic_level_values,
     same_curve,
     scaled_grid,
     seeds,
     trace,
 )
+from .regions import RegionSearch, column_task, run_summary, search_regions, slab_task
 from .solver import GAUGE_NONPERT, Runner, RunnerSpec
 
 log = logging.getLogger(__name__)
@@ -79,6 +82,8 @@ class ScanResult:
     meta_lambda: float = META_LAMBDA     # metastable above this lowest λ (meta_value)
     meta_lambda_low: float | None = None  # optional second, lower level (orange between the two)
     stop_reason: np.ndarray | None = None  # termination cause, independent of status
+    searched_regions: bool = False  # stability and cutoff boundaries were searched independently
+    runs: dict[str, int] | None = None  # RG runs per phase of the scan (see RUN_PHASES)
 
     POINT_ARRAYS = ("mu_I", "status", "mu_stop", "edges", "lam_min", "mu_min", "min_edges",
                     "cross_edges", "min_cross_edges", "lam_low", "lam_jump", "stop_reason")
@@ -171,10 +176,52 @@ def resolve_params(point: dict[str, float], links: dict | None,
 _WORKER_RUNNER: Runner | None = None
 
 
-def _init_worker(spec: RunnerSpec) -> None:
-    """Runs once in each worker process: rebuild the Runner from its picklable spec."""
-    global _WORKER_RUNNER
+def _init_worker(spec: RunnerSpec, counters=None, run_counter=None) -> None:
+    """Runs once in each worker process: rebuild the Runner from its picklable spec.
+    counters: shared (runs, masses) values that the 'roots' chunks increase as they go.
+    run_counter: a shared value that every run of the worker increases (see count_runs)."""
+    global _WORKER_RUNNER, _WORKER_COUNTERS
     _WORKER_RUNNER = Runner.from_spec(spec)
+    _WORKER_COUNTERS = counters
+    if run_counter is not None:
+        count_runs(_WORKER_RUNNER, run_counter)
+
+
+def count_runs(runner: Runner, counter) -> Callable[[], None]:
+    """Make every runner.run add one to counter (a multiprocessing value, shared with the
+    workers); returns the function that undoes it."""
+    had_own = "run" in vars(runner)
+    run = runner.run
+
+    def counted(*args, **kwargs):
+        with counter.get_lock():
+            counter.value += 1
+        return run(*args, **kwargs)
+
+    runner.run = counted                                      # type: ignore[method-assign]
+
+    def undo() -> None:
+        if had_own:
+            runner.run = run                                  # type: ignore[method-assign]
+        else:
+            delattr(runner, "run")
+    return undo
+
+
+# phases of a scan whose runs are counted (ScanResult.runs), with the names shown
+RUN_PHASES = {"grid": "grid", "contours": "μ_I contours", "boundaries": "λ_min boundaries",
+              "edges": "status edges"}
+
+
+_WORKER_COUNTERS = None
+
+
+def _bump(value) -> Callable[[], None]:
+    """A callback adding one to a shared multiprocessing value."""
+    def bump() -> None:
+        with value.get_lock():
+            value.value += 1
+    return bump
 
 
 REFINABLE = ("unstable", "nonperturbative", "stable", *GAUGE_NONPERT)   # region boundaries located by bisection
@@ -243,10 +290,11 @@ def _edge_tasks(names: list[str], grids: list[np.ndarray], status: np.ndarray, f
     return edge_axis, tasks
 
 
-def _summary(r) -> tuple[str, float, float | None, float | None, float | None, float | None, float, str | None]:
+def _summary(r) -> tuple:
     """Keep the physical status, stopping cause, scales and quartic values of each scan point."""
     jump = r.matching.lam_full - r.matching.lam_SM if r.matching is not None else np.nan
-    return r.status, r.mu_stop, r.mu_I, r.lam_min, r.mu_min, r.lam_low, float(jump), r.stop_reason
+    return (r.status, r.mu_stop, r.mu_I, r.lam_min, r.mu_min, r.lam_low, float(jump), r.stop_reason,
+            run_summary(r))
 
 
 BEND_DEPTH = 3          # adaptive refinement: at most 2^3 - 1 extra lines between two grid lines
@@ -331,14 +379,25 @@ def _refine_bends(runner: Runner, pool: ProcessPoolExecutor | None, nproc: int, 
     return found
 
 
+REGION_TASKS: dict[str, Callable[..., Any]] = {"region_column": column_task, "region_slab": slab_task}
+
+
 def _chunk_worker(kind: str, items: list) -> list:
     """Run a chunk of grid points (kind 'point'), of (job, bisection task) pairs ('edge') or
-    of curves to trace ('trace')."""
+    of curves to trace ('trace'), or chains of masses to solve for the contour ('roots')."""
     if kind == "point":
         return [_run_point(t) for t in items]
     if kind == "trace":
         assert _WORKER_RUNNER is not None
         return [trace(_WORKER_RUNNER, t) for t in items]
+    if kind == "roots":
+        assert _WORKER_RUNNER is not None
+        hooks = ({} if _WORKER_COUNTERS is None else
+                 {"on_run": _bump(_WORKER_COUNTERS[0]), "on_mass": _bump(_WORKER_COUNTERS[1])})
+        return [(k, *level_roots(_WORKER_RUNNER, t, us, **hooks)) for k, t, us in items]
+    if kind in REGION_TASKS:
+        assert _WORKER_RUNNER is not None
+        return [(i, REGION_TASKS[kind](_WORKER_RUNNER, *args)) for i, args in items]
     return [(j, *_bisect_worker(t)) for j, t in items]
 
 
@@ -350,7 +409,8 @@ def _trace_curves(runner: Runner, pool: ProcessPoolExecutor | None, progress: _P
                   lam_low: np.ndarray, fixed: dict[str, float], links: dict | None, M_default: float,
                   inputs: SMInputs | None, sm_mu_I: float | None = None,
                   lam_min: np.ndarray | None = None, mu_stop: np.ndarray | None = None,
-                  meta_lambda: float = META_LAMBDA, meta_lambda_low: float | None = None) -> list[Curve] | None:
+                  meta_lambda: float = META_LAMBDA, meta_lambda_low: float | None = None,
+                  *, include_boundaries: bool = True) -> list[Curve] | None:
     """Trace the stable boundary, the metastability line (lowest λ = meta_lambda), every integer μ_I contour and the
     contour μ_I = μ_I^SM (sm_mu_I, if given) of a 2D scan over M and one Yukawa parameter (see
     running/curves.py); None for other scans.
@@ -365,14 +425,16 @@ def _trace_curves(runner: Runner, pool: ProcessPoolExecutor | None, progress: _P
     order = (lambda A: A) if names[0] == "M" else (lambda A: np.asarray(A).T)    # arrays as [M, y]
     st = order(status)
     with np.errstate(divide="ignore", invalid="ignore"):
+        MU = np.where(st == "unstable", np.log10(order(mu_I)), np.nan).astype(float)
+    wanted = []
+    if include_boundaries:
         LL = np.where(np.isin(st, VALID), order(lam_low), np.nan).astype(float)
         meta = (meta_value(lam_low, lam_min, mu_stop, runner.numerics.mu_max)
                 if lam_min is not None and mu_stop is not None else lam_low)
         LU = np.where(st == "unstable", order(meta), np.nan).astype(float)
-        MU = np.where(st == "unstable", np.log10(order(mu_I)), np.nan).astype(float)
-    wanted = [("lam_low", 0.0, LL), ("lam_low", meta_lambda, LU)]
-    if meta_lambda_low is not None:
-        wanted.append(("lam_low", meta_lambda_low, LU))
+        wanted = [("lam_low", 0.0, LL), ("lam_low", meta_lambda, LU)]
+        if meta_lambda_low is not None:
+            wanted.append(("lam_low", meta_lambda_low, LU))
     wanted += [("mu_I", float(c), MU) for c in mu_levels(mu_I)]
     if sm_mu_I is not None and sm_mu_I > 0:
         wanted.append(("mu_I_sm", float(np.log10(sm_mu_I)), MU))
@@ -380,7 +442,8 @@ def _trace_curves(runner: Runner, pool: ProcessPoolExecutor | None, progress: _P
              for kind, lvl, Z in wanted for sd in seeds(u, v, Z, lvl)]
     if tasks:
         progress.set_total(progress.total + TRACE_RUNS * len(tasks))
-    return join_ends(_trace_tasks(runner, pool, progress, tasks, (hi[0] - lo[0], hi[1] - lo[1])))
+    traces = _trace_tasks(runner, pool, progress, tasks, (hi[0] - lo[0], hi[1] - lo[1]))
+    return join_ends(traces) if include_boundaries else traces
 
 
 def _trace_tasks(runner: Runner, pool: ProcessPoolExecutor | None, progress: _Progress,
@@ -426,11 +489,23 @@ class _Progress:
     """
     WIDTH = 30                     # bar width (characters) on a wide terminal
 
-    def __init__(self, total: int, label: str):
+    def __init__(self, total: int, label: str, runs: Callable[[], int] | None = None):
         self.total, self.label, self.done = max(total, 1), label, 0
+        self.note = ""                 # shown after the bar, e.g. the number of runs so far
+        self.runs = runs               # if given: the runs so far, shown as the note at every redraw
         self.t0 = self.last = time.time()
         self.show = total > 0 and sys.stderr.isatty() and multiprocessing.parent_process() is None
         self._draw()
+
+    def update(self, done: int, note: str | None = None) -> None:
+        """Set the work done (and the note after the bar); redrawn at most every 0.1 s."""
+        if note is not None:
+            self.note = note
+        self.done = max(min(done, self.total), self.done)
+        now = time.time()
+        if now - self.last >= 0.1:
+            self.last = now
+            self._draw()
 
     def step(self, weight: int = 1) -> None:
         """Advance by weight units of work; finishes the line when all the work is done."""
@@ -451,6 +526,7 @@ class _Progress:
 
     def close(self) -> None:
         if self.show:
+            self._draw()
             sys.stderr.write("\n")
             sys.stderr.flush()
             self.show = False
@@ -458,6 +534,8 @@ class _Progress:
     def _draw(self) -> None:
         if not self.show:
             return
+        if self.runs is not None:
+            self.note = f"{self.runs()} runs"
         frac = self.done / self.total
         elapsed = time.time() - self.t0
         if frac >= 1:
@@ -466,7 +544,7 @@ class _Progress:
             left = "    ? s left"
         else:
             left = f"{elapsed * (1 - frac) / frac:5.0f} s left"
-        tail = f" {100 * frac:3.0f}% {left}"
+        tail = f" {100 * frac:3.0f}% {left}" + (f"  {self.note}" if self.note else "")
         cols = shutil.get_terminal_size((80, 20)).columns - 1       # never touch the last column
         label = self.label[:max(10, cols // 3)]
         width = max(5, min(self.WIDTH, cols - len(label) - len(tail) - 3))
@@ -514,13 +592,15 @@ def _scan_grid(sc: _Scan, tasks: list[Task]) -> dict[str, np.ndarray]:
     out = {k: np.full(sc.shape, np.nan) for k in ("mu_I", "mu_stop", "lam_min", "mu_min", "lam_low", "lam_jump")}
     out["status"] = np.empty(sc.shape, dtype=object)
     out["stop_reason"] = np.empty(sc.shape, dtype=object)
+    out["summary"] = np.empty(sc.shape, dtype=object)       # regions.run_summary per point
     if sc.pool is not None:
         it = _unordered(sc.pool, "point", tasks, sc.chunk(len(tasks), 50))
     else:
         it = ((idx, *_summary(sc.runner.run(vals, M, inp))) for idx, vals, M, inp in tasks)
-    for idx, st, ms, mi, lm, mm, ll, jump, reason in it:
+    for idx, st, ms, mi, lm, mm, ll, jump, reason, summary in it:
         out["status"][idx], out["mu_stop"][idx], out["lam_jump"][idx] = st, ms, jump
         out["stop_reason"][idx] = reason
+        out["summary"][idx] = summary
         if mi is not None:
             out["mu_I"][idx] = mi
         if lm is not None:
@@ -529,6 +609,26 @@ def _scan_grid(sc: _Scan, tasks: list[Task]) -> dict[str, np.ndarray]:
             out["lam_low"][idx] = ll
         sc.progress.step()
     return out
+
+
+def _scan_regions(sc: _Scan, grid: dict[str, np.ndarray], levels: tuple[float, ...]) -> list[Curve]:
+    """The λ-level boundaries and the dark-green region, as roots in y at fixed M (Brent's
+    method; see running/regions.py): one task per grid column, then one per slab between two."""
+    yname = next(n for n in sc.names if n != "M")
+    search = RegionSearch(yname, sc.fixed, sc.links, sc.M_default, sc.inputs,
+                          min(levels), sc.runner.numerics.mu_max, sc.steps)
+
+    def evaluate(kind, tasks):
+        sc.progress.set_total(sc.progress.done + len(tasks))
+        ordered = [None] * len(tasks)
+        it = (_unordered(sc.pool, kind, list(enumerate(tasks)), 1) if sc.pool
+              else ((i, REGION_TASKS[kind](sc.runner, *args)) for i, args in enumerate(tasks)))
+        for i, value in it:
+            ordered[i] = value
+            sc.progress.step()
+        return ordered
+
+    return search_regions(sc.names, sc.grids, grid, search, levels, evaluate)
 
 
 def _scan_edges(sc: _Scan, status: np.ndarray, labels: np.ndarray, done: int) -> tuple:
@@ -560,39 +660,73 @@ def _scan_edges(sc: _Scan, status: np.ndarray, labels: np.ndarray, done: int) ->
 def run_quartic_contour(runner: Runner, masses: np.ndarray, yukawas: np.ndarray, yname: str,
                         fixed: dict[str, float], links: dict, inputs: SMInputs, level: float,
                         workers: int | None = 1, *, label: str = "Quartic contour") -> list[Curve]:
-    """Seed and refine just the contour of the lowest quartic at the requested level.
+    """The contour of the lowest quartic at the requested level, as roots in y at each M.
 
-    The seed grid is positive and increasing on both axes. Coordinates returned by the
-    tracer are the input Yukawa parameter and M, and aux is log10(mu_* / GeV).
+    The masses are split into contiguous chains, solved in parallel (see level_roots): the
+    first mass of a chain samples the whole y range for every root, the next ones follow
+    each root from the previous mass. The yukawas set only the y range. The roots are then
+    joined into curves (see join_roots). Coordinates returned are the input Yukawa parameter
+    and M, and aux is log10(mu_* / GeV).
     """
-    names, grids = ["M", yname], [masses, yukawas]
-    scaled = scaled_grid(names, grids)
+    scaled = scaled_grid(["M", yname], [masses, yukawas])
     if scaled is None:
         raise ValueError("the contour requires positive mass and Yukawa grids")
-    _, u, v, lo, hi = scaled
-    points: list[Task] = []
-    for (i, M), (j, y) in product(enumerate(masses), enumerate(yukawas)):
-        params, mass = resolve_params({**fixed, yname: y, "M": M}, links, M)
-        points.append(((i, j), params, mass, inputs))
-    nproc = min(len(points), (os.cpu_count() or 1) if workers is None else workers)
+    _, u, _, lo, hi = scaled
+    us = [float(x) for x in np.sort(u)]
+    nproc = (os.cpu_count() or 1) if workers is None else workers
     if sys.platform == "win32":
         nproc = min(nproc, 61)  # Windows ProcessPoolExecutor limit
-    pool = (ProcessPoolExecutor(max_workers=nproc, initializer=_init_worker, initargs=(runner.spec(),))
-            if nproc > 1 else None)
-    progress = _Progress(len(points), f"{label}: scanning")
-    sc = _Scan(runner, pool, nproc, progress, names, grids, fixed, links, float(masses[0]), inputs)
-    try:
-        g = _scan_grid(sc, points)
-        values, _ = quartic_level_values(g["lam_low"], g["lam_min"], g["mu_stop"],
-                                         runner.numerics.mu_max, level)
-        tasks = [TraceTask("quartic_level", level, seed, yname, lo, hi, fixed, links, sc.M_default, inputs)
-                 for seed in seeds(u, v, values, level)]
-        progress = _Progress(TRACE_RUNS * len(tasks), f"{label}: tracing")
-        return _trace_tasks(runner, pool, progress, tasks, (hi[0] - lo[0], hi[1] - lo[1]))
-    finally:
-        progress.close()
-        if pool is not None:
+    # At least one chain per worker; chains of at most ROOT_CHAIN masses, so that a branch
+    # appearing inside the range is found within that many masses.
+    n_chains = int(np.clip(max(nproc, -(-len(us) // ROOT_CHAIN)), 1, len(us)))
+    bounds = np.linspace(0, len(us), n_chains + 1).round().astype(int)
+    task = TraceTask("quartic_level", level, (0.0, 0.0), yname, lo, hi, fixed, links, float(masses[0]), inputs)
+    items = [(k, task, us[a:b]) for k, (a, b) in enumerate(zip(bounds[:-1], bounds[1:])) if b > a]
+    nproc = min(nproc, len(items))
+    # The bar advances per solved mass and shows the runs so far, counted live in the workers.
+    progress = _Progress(len(us), f"{label}: solving")
+    progress.note = "0 runs"
+    parts: dict[int, list] = {}
+    runs = 0
+    if nproc > 1:
+        counters = (multiprocessing.Value("q", 0), multiprocessing.Value("q", 0))
+        pool = ProcessPoolExecutor(max_workers=nproc, initializer=_init_worker,
+                                   initargs=(runner.spec(), counters))
+        try:
+            pending = {pool.submit(_chunk_worker, "roots", [item]) for item in items}
+            while pending:
+                finished, pending = wait(pending, timeout=0.2, return_when=FIRST_COMPLETED)
+                for fut in finished:
+                    for k, roots, n in fut.result():
+                        parts[k] = roots
+                        runs += n
+                progress.update(counters[1].value, f"{counters[0].value} runs")
+        finally:
             pool.shutdown()
+    else:
+        live = [0, 0]
+
+        def on_run() -> None:
+            live[0] += 1
+            progress.update(live[1], f"{live[0]} runs")
+
+        def on_mass() -> None:
+            live[1] += 1
+            progress.update(live[1], f"{live[0]} runs")
+
+        for k, t, chain in items:
+            roots, n = level_roots(runner, t, chain, on_run=on_run, on_mass=on_mass)
+            parts[k] = roots
+            runs += n
+    progress.update(len(us), f"{runs} runs")
+    progress.close()
+    roots = [r for k in sorted(parts) for r in parts[k]]
+    curves = join_roots(task, us, roots)
+    log.debug("%s: %d runs for the contour (%d masses)", label, runs, len(us))
+    return [replace(c, runs=runs if i == 0 else 0) for i, c in enumerate(curves)]
+
+
+ROOT_CHAIN = 20          # longest chain of masses followed from one full sampling in y
 
 
 def run_scan(runner: Runner, scan: dict[str, np.ndarray], fixed: dict[str, float] | None = None,
@@ -603,9 +737,8 @@ def run_scan(runner: Runner, scan: dict[str, np.ndarray], fixed: dict[str, float
     """Run the grid. ``workers`` > 1 (or None = all cores) runs points in parallel processes.
     label: text of the progress bar of the grid (the boundary search has no bar).
 
-    Phases: 1. the grid points; 2. the region boundaries by bisection; 3. extra bisections where
-    a boundary bends (2D); 4. the stable boundary, the metastability line and the μ_I contours,
-    traced point by point (2D, numerics.trace_curves)."""
+    The grid and μ_I contours are followed by dedicated stability and cutoff region searches,
+    plus status and minimum-existence boundaries for the other plot layers."""
     if not 1 <= len(scan) <= 2:
         raise ValueError("Scan over one or two parameters (fix the rest with `fixed`).")
     fixed = dict(fixed or {})
@@ -622,32 +755,50 @@ def run_scan(runner: Runner, scan: dict[str, np.ndarray], fixed: dict[str, float
     # early, dearer up to M_Pl) is the same throughout and the time left is estimated well.
     tasks = [tasks[k] for k in np.random.default_rng(0).permutation(len(tasks))]
     nproc: int = (os.cpu_count() or 1) if workers is None else workers
-    pool = (ProcessPoolExecutor(max_workers=nproc, initializer=_init_worker, initargs=(runner.spec(),))
+    counter = multiprocessing.Value("q", 0)         # runs, in this process and the workers
+    pool = (ProcessPoolExecutor(max_workers=nproc, initializer=_init_worker,
+                                initargs=(runner.spec(), None, counter))
             if nproc > 1 and len(tasks) > 1 else None)
+    undo = count_runs(runner, counter)
+    runs: dict[str, int] = {}
+
+    def mark(phase: str) -> None:
+        runs[phase] = counter.value - sum(runs.values())
     # The progress bar counts runs: one per grid point, plus the bisections of the boundary
     # search (boundary_steps runs each), first estimated as one boundary per grid line and
     # direction (what the seesaw scans need), then replaced by the actual number.
     steps = runner.numerics.boundary_steps
     lines = sum(int(np.prod(shape)) // n for n in shape) if len(shape) == 2 else 1
-    sc = _Scan(runner, pool, nproc, _Progress(len(tasks) + steps * lines, label), names, grids, fixed, links,
+    sc = _Scan(runner, pool, nproc, _Progress(len(tasks) + steps * lines, label, lambda: counter.value), names, grids, fixed, links,
                M_default, inputs)
     try:
         g = _scan_grid(sc, tasks)
         status, mu_I, lam_min = g["status"], g["mu_I"], g["lam_min"]
+        sm = runner.run({}, NO_NEW_PHYSICS, inputs, sm_only=True)
+        mark("grid")
+        curves = None
+        searched_regions = bool(steps > 0 and runner.numerics.trace_curves
+                                and all(len(g) > 1 and np.all(np.diff(g) > 0) for g in grids)
+                                and scaled_grid(names, grids) is not None)
+        if len(names) == 2 and runner.numerics.trace_curves:
+            curves = _trace_curves(runner, pool, sc.progress, names, grids, status, mu_I, g["lam_low"],
+                                   fixed, links, M_default, inputs, sm.mu_I, lam_min, g["mu_stop"], meta_lambda,
+                                   meta_lambda_low, include_boundaries=not searched_regions)
+        mark("contours")
+        if searched_regions:
+            levels = (0.0, meta_lambda) if meta_lambda_low is None else (0.0, meta_lambda, meta_lambda_low)
+            curves = join_ends((curves or []) + _scan_regions(sc, g, tuple(dict.fromkeys(levels))))
+        mark("boundaries")
         labels = ScanResult({}, fixed, mu_I, status, g["mu_stop"], lam_min=lam_min).minimum_labels()
-        edge_axis, edges, min_edges, cross, min_cross = _scan_edges(sc, status, labels, len(tasks))
+        edge_axis, edges, min_edges, cross, min_cross = _scan_edges(sc, status, labels, sc.progress.done)
         refined: list[tuple[str, float, str, str, float]] = []
         if len(names) == 2 and steps > 0:
             refined = _refine_bends(runner, pool, nproc, sc.progress, names, grids, edge_axis,
                                     [(status, edges, "status"), (labels, min_edges, "minimum")],
                                     fixed, links, M_default, inputs, steps)
-        sm = runner.run({}, NO_NEW_PHYSICS, inputs, sm_only=True)
-        curves = None
-        if len(names) == 2 and runner.numerics.trace_curves:
-            curves = _trace_curves(runner, pool, sc.progress, names, grids, status, mu_I, g["lam_low"],
-                                   fixed, links, M_default, inputs, sm.mu_I, lam_min, g["mu_stop"], meta_lambda,
-                                   meta_lambda_low)
+        mark("edges")
     finally:
+        undo()
         sc.progress.close()
         if pool is not None:
             pool.shutdown()
@@ -658,7 +809,8 @@ def run_scan(runner: Runner, scan: dict[str, np.ndarray], fixed: dict[str, float
     return ScanResult(dict(zip(names, grids)), fixed, mu_I, status, g["mu_stop"], sm.mu_I, edges, edge_axis,
                       lam_min, g["mu_min"], min_edges, sm.lam_min, sm.mu_min, cross, min_cross, refined,
                       lam_low=g["lam_low"], curves=curves, lam_jump=g["lam_jump"], meta_lambda=meta_lambda,
-                      meta_lambda_low=meta_lambda_low, stop_reason=g["stop_reason"])
+                      meta_lambda_low=meta_lambda_low, stop_reason=g["stop_reason"],
+                      searched_regions=searched_regions, runs=runs)
 
 
 # --------------------------------------------------------------------------
@@ -751,13 +903,14 @@ def run_samples(runner: Runner, traces, couplings: list[str], M: float, n: int,
     mu_I = np.full(n, np.nan)
     nproc: int = (os.cpu_count() or 1) if workers is None else workers
     progress = _Progress(n, label)
+    progress.runs = lambda: progress.done          # one run per sample
     if nproc > 1 and n > 1:
         with ProcessPoolExecutor(max_workers=nproc, initializer=_init_worker, initargs=(runner.spec(),)) as ex:
             it = list_progress(_unordered(ex, "point", tasks, max(1, min(50, n // (8 * nproc)))), progress)
     else:
         it = list_progress(((idx, *_summary(runner.run(v, m, inp))) for idx, v, m, inp in tasks), progress)
     mu_stop, lam_min, lam_low = (np.full(n, np.nan) for _ in range(3))
-    for (k,), st, ms, mi, lm, _, ll, _, reason in it:
+    for (k,), st, ms, mi, lm, _, ll, _, reason, _ in it:
         status[k] = st
         stop_reason[k] = reason
         mu_stop[k] = ms if ms is not None else np.nan

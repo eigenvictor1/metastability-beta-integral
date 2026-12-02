@@ -5,25 +5,25 @@ boson", JHEP 12 (2013) 089, arXiv:1307.3536 (v4), eqs. (55)-(60).
 Their potential convention V = -m²/2 |H|² + λ |H|⁴ matches ours, and g_Y is
 the SM (non-GUT) hypercharge coupling g1.
 
-Default inputs are PDG 2024 central values; the fits are linear expansions
+The default inputs are in sm_inputs.py; the fits are linear expansions
 around M_t = 173.34, M_h = 125.15, M_W = 80.384 GeV, α_s(M_Z) = 0.1184.
 """
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 
+from ..sm_inputs import ALPHA_S_MZ, MH, MT, MW
+from ..sm_inputs import M_PLANCK as M_PLANCK  # noqa: F401  (also importable from here)
 from ..theory import couplings as cp
-
-M_PLANCK = 1.22e19  # GeV
 
 
 @dataclass
 class SMInputs:
     """Measured SM inputs (pole masses, α_s); they fix the couplings at μ = M_t."""
-    Mt: float = 172.57       # GeV, top pole mass
-    Mh: float = 125.20       # GeV, Higgs pole mass
-    alpha_s: float = 0.1180  # α_s(M_Z)
-    MW: float = 80.3692      # GeV
+    Mt: float = MT           # GeV, top pole mass
+    Mh: float = MH           # GeV, Higgs pole mass
+    alpha_s: float = ALPHA_S_MZ  # α_s(M_Z)
+    MW: float = MW           # GeV
 
     def couplings_at_mt(self) -> dict[str, float]:
         """MS-bar g1, g2, g3, y_t, λ at μ = M_t from the Buttazzo et al. NNLO fits."""

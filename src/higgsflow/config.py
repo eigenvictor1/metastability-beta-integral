@@ -1,42 +1,8 @@
-"""JSON input files: one structure for one or many models.
+"""Load JSON studies containing one or more models.
 
-    {
-      "name":     "leptons",                       optional (default: file name)
-      "defaults": {                                required: the scan, shared by all models,
-        "scan": {"y": {"linspace": [0, 1, 26]}, "M": {"logspace": [3, 8, 21]}},
-        ...any other per-model key...              and defaults for the keys below
-      },
-      "models": [                                  required, one entry per model
-        {
-          "name": "VLL",                           optional (default: label from the reps)
-          "fields": ["L4:(1,2,-1/2)", "L4c:(1,2,1/2)", "N:(1,1,0)"],
-          "include_sm_mixing": false,
-          "exclude": [],
-          "links":      {"y": "all"},
-          "fixed":      {},
-          "examples":   [{"y": 0.5, "M": 1e3}],
-          "benchmarks": [{"y": 0.5}],
-          "run":        {"betas": "pyrate", "loops": 2, "M": 1e3, "plots": true,
-                         "threshold": "one-loop", "trace_range": [1e-3, 1e3], "y_label": "$y$"},
-          "sm_inputs":  {"Mt": 172.57},
-          "numerics":   {"rtol": 1e-9}             optional, see settings.Numerics
-          "trs":        {"M": 1e3, "samples": 2000, "range": [0, 1.5]}
-                                                   optional: trace plot, see TraceSpec
-        }
-      ],
-      "workers": 8,                                optional; processes (default 3/4 of the cores), 0 = all
-      "meta_lambda": -0.06,                        optional; metastable if the lowest λ stays above it
-      "meta_lambda_low": -0.08                     optional; a second, fainter line below it (orange between)
-    }
-
-The scan is set in "defaults" only, so that every model of a file is scanned over the
-same grid; a model entry with its own "scan" is an error. Its parameter names must exist
-in every model, e.g. through "links" ({"y": "all"} or a list of that model's Yukawas).
-Any other key of a model entry overrides ``defaults`` key by key (one level deep). Fields:
-compact strings "(su3,su2,Y)" with optional "name:" and "<n>x" prefixes, or
-dicts {"name", "su3", "su2", "Y", "copies"}; unnamed fields are F1, F2, ...
-Axes: a list, {"linspace": [a, b, n]} or {"logspace": [a, b, n]} (exponents).
-A link "all" drives every new Yukawa.
+Every model uses the scan grid defined in ``defaults.scan``. Model entries can
+override other shared settings. Dictionary overrides merge one level deep.
+See README.md for the full input format.
 """
 from __future__ import annotations
 
@@ -58,6 +24,7 @@ from .theory.model import Model
 def axis(v: list | dict) -> np.ndarray:
     """Scan axis from JSON: a list of values, {"linspace": [a, b, n]} or {"logspace": [a, b, n]}."""
     if isinstance(v, dict):
+        # A generated axis specifies exactly one spacing method.
         ((kind, args),) = v.items()
         if kind == "linspace":
             return np.linspace(args[0], args[1], int(args[2]))
@@ -73,6 +40,7 @@ WORKER_SHARE = 0.75      # processes when a file does not say: this share of the
 def default_workers() -> int:
     """Default number of processes: WORKER_SHARE of the machine's cores (at least 1), so that
     some are left free for other work."""
+    # Fall back to one if Python cannot determine the CPU count. Clamp the result after rounding down.
     return max(1, int((os.cpu_count() or 1) * WORKER_SHARE))
 
 
@@ -172,7 +140,7 @@ class RunSpec:
 
     def plot_settings(self) -> dict:
         """Settings of the maps that replot takes from the model file."""
-        return {"y_label": self.y_label, "title": self.model.latex_title(), "colour_map": self.colour_map,
+        return {"y_label": self.y_label, "title": self.model.namer_latex_title(), "colour_map": self.colour_map,
                 "plot_types": self.plot_types}
 
     def prepared(self) -> RunSpec:
@@ -263,6 +231,7 @@ class Study:
     """A JSON file: a named list of model entries (defaults already merged in)."""
     name: str
     entries: list[dict]
+    # This controls model-level parallelism. RunSpec.workers controls work within a model.
     workers: int | None = field(default_factory=default_workers)
 
     def specs(self) -> list[RunSpec]:
@@ -276,6 +245,7 @@ _MODEL_KEYS = ("name", "fields", "include_sm_mixing", "exclude", "singlet")
 def merge(defaults: dict, entry: dict) -> dict:
     """Model entry (flat) + defaults -> the dict spec_from_dict expects."""
     out = copy.deepcopy(defaults)
+    # The input entry is flat, but Model.from_dict reads the nested model definition.
     out["model"] = {k: entry[k] for k in _MODEL_KEYS if k in entry}
     singlet = out.pop("singlet", None)          # a singlet in "defaults" applies to every model
     if singlet is not None and "singlet" not in out["model"]:
@@ -284,6 +254,7 @@ def merge(defaults: dict, entry: dict) -> dict:
         if k in _MODEL_KEYS:
             continue
         if isinstance(v, dict) and isinstance(out.get(k), dict):
+            # A partial run override keeps sibling defaults and replaces values one level deep.
             out[k] = {**out[k], **v}
         else:
             out[k] = v
@@ -297,6 +268,7 @@ def study_from_dict(d: dict, default_name: str = "study") -> Study:
     defaults = d.get("defaults", {})
     if not defaults.get("scan"):
         raise ValueError('the scan must be given in "defaults": {"scan": {...}}')
+    # Check before merging so every model inherits the same scan grid.
     with_scan = [e.get("name", f"model {i}") for i, e in enumerate(d["models"], 1) if "scan" in e]
     if with_scan:
         raise ValueError(f'"scan" is only allowed in "defaults", not in a model entry ({", ".join(with_scan)})')

@@ -32,13 +32,16 @@ import numpy as np
 from scipy.linalg import null_space, sqrtm
 
 from ..rge.tensors import build_tensors
-from ..settings import C4_FIT_H, C4_FIT_ORDER, MATCH_ITERATIONS
 from ..theory import group_theory as gt
 from ..theory.couplings import QUARTIC, TOP_YUKAWA
 from ..theory.model import Model
 
 LOOP = 16 * np.pi ** 2
 H_DIRECTION = 2          # φ3: H = (0, (φ3 + i φ4)/√2) -> the neutral, vev direction
+
+C4_FIT_H = (0.004, 0.06, 40)           # h/M range and number of points
+C4_FIT_ORDER = 5                       # fit in h^2, h^4, ..., h^(2*order)
+MATCH_ITERATIONS = 3                   # fixed-point iterations of the matching (top mixing)
 
 
 class MassError(ValueError):
@@ -110,7 +113,7 @@ def mass_matrix(model: Model) -> np.ndarray:
         partner = next((b for b in new if b.name not in paired and b.name != a.name
                         and _gauge_inv(a.field, b.field) is not None), None)
         if partner is None:
-            raise MassError(f"{a.name} {a.field.label()} has no gauge-invariant mass term "
+            raise MassError(f"{a.name} {a.field.namer_label()} has no gauge-invariant mass term "
                             "with the other new fields (no vector-like partner, not a real rep)")
         C = _gauge_inv(a.field, partner.field)
         sl_b = slice(partner.offset, partner.offset + partner.field.dim)

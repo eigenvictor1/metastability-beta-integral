@@ -257,19 +257,19 @@ class Model:
         yuk = [y.name for y in self.yukawas()] + ([cp.YS.name] if self.has_yS else [])
         return cp.ordered(yuk, (cp.LAMS.name, cp.KAP.name) if self.singlet is not None else ())
 
-    def label(self) -> str:
+    def namer_label(self) -> str:
         """Folder/plot name: the model's name, or the representations, e.g. '(1,1,0)+(1,2,-1_2)'."""
         if self.name:
             return re.sub(r'[<>:"/\\|?*\s]+', "_", self.name)
         parts = []
         for f in sorted(self.new_fields, key=lambda f: (f.su3, f.su2, f.Y, f.name)):
-            parts.append((f"{f.copies}x" if f.copies > 1 else "") + f.label())
+            parts.append((f"{f.copies}x" if f.copies > 1 else "") + f.namer_label())
         lab = "+".join(parts) if parts else "SM"
         if len(lab) > 120:
             lab = lab[:100] + "_" + hashlib.sha1(lab.encode()).hexdigest()[:8]
         return lab
 
-    def latex_title(self) -> str:
+    def namer_latex_title(self) -> str:
         """Plot title in LaTeX: each new particle's symbol and representation, e.g.
         '$\\Sigma: (1, 3, 0)$' or '$2\\times Q_5: (3, 2, -5/6)$'. A vector-like partner (the
         conjugate representation) is not repeated; unnamed fields (F1, F2, ...) take the symbol
@@ -288,15 +288,16 @@ class Model:
         for f in groups:
             sym = f.name if not re.fullmatch(r"F\d+", f.name) else model_symbol
             parts.append((rf"{f.copies}\times " if f.copies > 1 else "")
-                         + (latex_symbol(sym) + ": " if sym else "") + latex_rep(f))
-        parts += [latex_symbol(f.name) + ": " + latex_rep(f) for f in self.new_fields if f.mass is not None]
+                         + (namer_latex_symbol(sym) + ": " if sym else "") + namer_latex_representation(f))
+        parts += [namer_latex_symbol(f.name) + ": " + namer_latex_representation(f)
+                  for f in self.new_fields if f.mass is not None]
         if self.singlet is not None:
             parts.append("S")
         return "$" + " + ".join(parts) + "$" if parts else "SM"
 
-    def fields_text(self) -> str:
+    def namer_fields_text(self) -> str:
         """New fields with their representations, for plot titles, e.g. 'L4(1,2,-1/2) + 3×N(1,1,0)'."""
-        out = " + ".join((f"{f.copies}×" if f.copies > 1 else "") + f"{f.name}{f.rep()}"
+        out = " + ".join((f"{f.copies}×" if f.copies > 1 else "") + f"{f.name}{f.namer_representation()}"
                          + (f" @ {f.mass:.3g} GeV" if f.mass is not None else "")
                          for f in self.new_fields) or "SM"
         if self.singlet is not None:
@@ -305,7 +306,7 @@ class Model:
 
     def as_dict(self) -> dict:
         """Full description written to model.json (fields, Yukawas, exclusions)."""
-        return {"name": self.name, "label": self.label(),
+        return {"name": self.name, "label": self.namer_label(),
                 "include_sm_mixing": self.include_sm_mixing,
                 **({"singlet": self.singlet.as_dict()} if self.singlet is not None else {}),
                 "new_fields": [f.as_dict() for f in self.new_fields],
@@ -340,7 +341,7 @@ class Model:
             real = (f.su3 == f.su3[::-1]) and f.Y == 0
             partner = any(g.su3 == f.su3[::-1] and g.su2 == f.su2 and g.Y == -f.Y for g in new if g is not f)
             if not (real or partner or f.copies > 1 and real):
-                warns.append(f"Field {f.name} {f.label()} has no vector-like partner: "
+                warns.append(f"Field {f.name} {f.namer_label()} has no vector-like partner: "
                              "it can only get a mass from electroweak symmetry breaking.")
         return warns
 
@@ -376,7 +377,7 @@ GREEK = {"alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta", "
 CALLIGRAPHIC = {"M", "V"}     # generic Majorana / vector-like multiplets, written 𝓜, 𝒱 as in the paper
 
 
-def latex_symbol(name: str) -> str:
+def namer_latex_symbol(name: str) -> str:
     """LaTeX symbol of a particle name: 'Sigma' -> \\Sigma, 'Delta1' -> \\Delta_{1}, 'Q5' -> Q_{5},
     'N' -> N, 'M' / 'V2' -> \\mathcal{M} / \\mathcal{V}_{2}; other names upright (\\mathrm)."""
     m = re.fullmatch(r"([A-Za-z]+)(\d*)", name)
@@ -392,8 +393,8 @@ def latex_symbol(name: str) -> str:
     return base + (f"_{{{digits}}}" if digits else "")
 
 
-def latex_rep(f: WeylFermion) -> str:
+def namer_latex_representation(f: WeylFermion) -> str:
     """Representation in LaTeX, e.g. (\\bar{3}, 2, -5/6)."""
-    su3 = gt.su3_label(f.su3)
+    su3 = gt.namer_su3_representation(f.su3)
     su3 = rf"\bar{{{su3[:-1]}}}" if su3.endswith("b") else su3
     return f"({su3}, {f.su2}, {f.Y})"

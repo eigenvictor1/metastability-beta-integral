@@ -12,11 +12,12 @@ from fractions import Fraction
 
 import numpy as np
 
+from ..sm_inputs import M_PLANCK
 from ..theory import couplings as cp
 from ..theory import group_theory as gt
 from ..theory.fields import WeylFermion
 from ..theory.model import Model
-from .boundary import M_PLANCK, SMInputs
+from .boundary import SMInputs
 
 GAUGE = ("g1", "g2", "g3")
 SM_B = (Fraction(41, 6), Fraction(-19, 6), Fraction(-7))

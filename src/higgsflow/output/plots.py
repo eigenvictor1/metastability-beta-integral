@@ -26,13 +26,15 @@ import matplotlib.tri as mtri
 import numpy as np
 from matplotlib import patheffects
 from matplotlib.patches import PathPatch, Rectangle
+from matplotlib.path import Path as PlotPath
 
-from ..running.boundary import M_PLANCK
 from ..running.curves import CUT_SHORT, Curve, meta_value
+from ..running.regions import CUTOFF_REGION
 from ..running.scan import SampleResult, ScanResult
 from ..running.solver import GAUGE_NONPERT, RunResult
 from ..running.traces import TR2, TR4, TR4R
 from ..settings import MAP_GRID, PLOT_DPI
+from ..sm_inputs import M_PLANCK
 from ..theory import couplings as cp
 
 log = logging.getLogger(__name__)
@@ -51,7 +53,7 @@ REGION = tuple(0.45 * np.array(matplotlib.colors.to_rgb(NEUTRAL)) + 0.55)   # NE
 SEQ = matplotlib.colormaps["magma"]           # colour map of log10 μ_I (maps with "colour_map", trace plots)
 MAP_ZORDER, SHADE_ZORDER, STATUS_ZORDER = -3, -2, 2.4  # status regions cover contours, below annotations
 STATUS_TEXT = {"unstable": "unstable", "stable": "stable up to $M_{Pl}$",
-               **{f"{g}_nonpert": f"{cp.latex(g)} non-perturbative" for g in cp.GAUGE},
+               **{f"{g}_nonpert": f"{cp.namer_coupling_label(g)} non-perturbative" for g in cp.GAUGE},
                "nonperturbative": "non-perturbative", "failed": "integration failed"}
 STATUS_MARKER = {"g1_nonpert": "v", "g2_nonpert": "s", "g3_nonpert": "D", "nonperturbative": "^", "failed": "x"}
 LAMBDA_FLOOR = -0.5                           # lowest λ shown in the running plot
@@ -64,11 +66,11 @@ LOG_AXES = ("M", TR2, TR4, TR4R)                      # parameters drawn (and in
 Limits = dict[str, tuple[float, float]]          # {axis name: (lowest, highest) value shown}
 
 
-def pretty(name: str) -> str:
+def namer_parameter_label(name: str) -> str:
     """Axis / legend label of a coupling or scan parameter."""
     if name == "M":
         return r"$M$ [GeV]"
-    return TRACE_LABELS.get(name) or cp.latex(name)
+    return TRACE_LABELS.get(name) or cp.namer_coupling_label(name)
 
 
 def _style(ax) -> None:
@@ -81,9 +83,9 @@ def _style(ax) -> None:
     ax.tick_params(colors=INK2, labelcolor=INK)
 
 
-def _example_label(params: dict, M: float) -> str:
+def namer_benchmark_label(params: dict, M: float) -> str:
     """Legend text of an example run: M and the parameter values."""
-    bits = [rf"$M$={M:.3g} GeV"] + [f"{pretty(k)}={v:.3g}" for k, v in params.items() if k != "M"]
+    bits = [rf"$M$={M:.3g} GeV"] + [f"{namer_parameter_label(k)}={v:.3g}" for k, v in params.items() if k != "M"]
     return ", ".join(bits)
 
 
@@ -138,7 +140,9 @@ def _lambda_panel(ax, examples: list[RunResult], sm_run: RunResult, overlay: lis
     seen = set()
     for k, r in enumerate(examples[: len(SERIES)]):
         col = SERIES[k]
-        label = _example_label(r.params, r.M) + ("" if r.status == "unstable" else f"  [{STATUS_TEXT[r.status]}]")
+        label = namer_benchmark_label(r.params, r.M) + (
+            "" if r.status == "unstable" else f"  [{STATUS_TEXT[r.status]}]"
+        )
         ax.plot(_lg(r), r.coupling(cp.QUARTIC), color=col, lw=2, label=label)
         ax.axvline(np.log10(r.M), color=col, lw=1, ls=(0, (2, 3)))
         seen.add(r.status)
@@ -188,7 +192,7 @@ def _yukawa_panel(ax, examples: list[RunResult], sm_run: RunResult) -> None:
         for j, c in enumerate(others):
             ax.plot(_lg(r), r.coupling(c), color=SERIES[k], lw=1.6, ls=LINESTYLES[j % len(LINESTYLES)])
     for j, c in enumerate(others):
-        ax.plot([], [], color=INK2, lw=1.6, ls=LINESTYLES[j % len(LINESTYLES)], label=pretty(c))
+        ax.plot([], [], color=INK2, lw=1.6, ls=LINESTYLES[j % len(LINESTYLES)], label=namer_parameter_label(c))
     ax.plot(_lg(sm_run), sm_run.coupling(cp.TOP_YUKAWA), color=INK2, lw=1.2, alpha=0.7)
     ax.set_ylabel("couplings" if any(c in cp.SINGLET_NAMES for c in others) else "Yukawa couplings",
                   color=INK)
@@ -205,6 +209,7 @@ def _yukawa_panel(ax, examples: list[RunResult], sm_run: RunResult) -> None:
 # status shading: (status, hatch, legend label)
 # status regions: (status, hatch, legend label, colour)
 STABLE_GREEN = matplotlib.colors.to_rgba("#BBD09A", alpha=1.0)  # warm pastel green, opaque
+CUTOFF_GREEN = "#49764C"
 STABLE_KEYS = ("stable", *GAUGE_NONPERT)       # statuses with λ > 0 all the way (green regions)
 STABLE_ANY = "stable or gauge_nonpert"         # field of the stable regions together
 SHADED = (("stable", None, "stable", STABLE_GREEN),
@@ -225,7 +230,6 @@ LAM_MIN_LABEL = r"$\lambda_{\min}$"            # value of λ at its minimum
 META_YELLOW = matplotlib.colors.to_rgba("#FFD579", alpha=1.0)  # warm pastel yellow, opaque
 UNSTABLE_RED = matplotlib.colors.to_rgba("#E99B91", alpha=1.0)  # warm pastel coral, opaque
 HIDDEN_META_LEVEL = -0.06                     # omit the contour and its label
-META_FAINT = 0.45                            # opacity of the second (lower) metastability line
 META_THIN_LW = 0.8                           # with a second line: the meta_lambda line, thin,
 META_SMALL = 9                               # and its label, smaller
 META_LABEL_BOX = (1.00, 1.00, 1.00, 0.55)      # semi-transparent white behind the lower-level label
@@ -632,7 +636,7 @@ def map_colorbar(path: Path, color_range: tuple[float, float]) -> None:
 CBAR_HEIGHT = 1.1                # height of the colour-bar figure, inches
 
 
-def map_legend(path: Path) -> None:
+def map_legend(path: Path, *, include_cutoff: bool = False) -> None:
     """Legend of the regions of the maps, as a figure of its own of the same size as the colour
     bar of map_colorbar (MAP_SIZE x CBAR_HEIGHT), its rectangles spanning the same width and
     height as the bar: to set above a map next to the colour bar in a LaTeX figure.
@@ -640,7 +644,8 @@ def map_legend(path: Path) -> None:
     Left, under the title "Stability": the stable, metastable and unstable rectangles, filled with
     the colour of the region (the green of the stable regions, and the yellow and red that shade
     the metastable and unstable ones, fully opaque). Right, after a wider gap: the non-perturbative
-    rectangle, white and hatched as that region in the maps. Each rectangle carries its name
+    rectangle, white and hatched as that region in the maps, and a dark-green cutoff swatch
+    when present in the maps. Each rectangle carries its name
     inside, written as the region names in the maps (_write_name: bold, white halo), at
     NAME_SIZE or smaller (down to NAME_SMALL) so that all names fit; the rectangles are as wide
     as their names need, plus an equal share of the remaining width."""
@@ -648,8 +653,12 @@ def map_legend(path: Path) -> None:
     left, _, width, _ = MAP_AXES
     boxes = (("stable", STABLE_GREEN, None), ("metastable", META_YELLOW, None),
              ("unstable", UNSTABLE_RED, None), ("non-perturbative", "white", "/"))
-    gap, group_gap, pad = 0.025 * width, 0.08 * width, 0.03 * width   # figure fractions
-    avail = width - 2 * gap - group_gap
+    gaps = (0.025, 0.08, 0.03)
+    if include_cutoff:
+        boxes += (("early cutoff", CUTOFF_GREEN, None),)
+        gaps = (0.018, 0.045, 0.018)
+    gap, group_gap, pad = (fraction * width for fraction in gaps)
+    avail = width - (len(boxes) - 2) * gap - group_gap
     renderer = fig.canvas.get_renderer()  # type: ignore[attr-defined]
 
     def text_width(text: str, size: float) -> float:
@@ -789,7 +798,7 @@ def plot_instability(path: Path, scan: ScanResult, overlay: ScanResult | None = 
         _instability_1d(ax, scan, overlay, sm, limits)
         if what:
             _minima_1d(ax_min, scan, what)
-    fixed = ", ".join((f"$M$ = {v:.3g} GeV" if k == "M" else f"{pretty(k)} = {v:.3g}")
+    fixed = ", ".join((f"$M$ = {v:.3g} GeV" if k == "M" else f"{namer_parameter_label(k)} = {v:.3g}")
                       for k, v in scan.fixed.items())
     full_title = (title or "Higgs instability scale") + (f"\n{fixed}" if fixed else "")
     if len(scan.axes) == 2:              # maps: the title in a box in the top left corner
@@ -829,7 +838,7 @@ def _instability_1d(ax, scan: ScanResult, overlay: ScanResult | None, sm: float 
                            alpha=1.0 if colour else 0.35,
                            hatch=hatch, lw=0, label=lab if first else None, zorder=SHADE_ZORDER)
                 first = False
-    ax.set_xlabel(pretty(n), color=INK)
+    ax.set_xlabel(namer_parameter_label(n), color=INK)
     ax.set_ylabel(MU_I_LABEL, color=INK)
     if logx:
         ax.set_xscale("log")
@@ -848,7 +857,7 @@ def _minima_1d(ax, scan: ScanResult, what: str = "mu") -> None:
     colour = MIN_LINE if what == "mu" else LAM_MIN_LINE
     ax.plot(scan.axes[n], y, color=colour, lw=1.5, ls=MIN_DASH, marker="o", ms=3)
     ax.set_ylabel(MU_MIN_LABEL if what == "mu" else LAM_MIN_LABEL, color=INK)
-    ax.set_xlabel(pretty(n), color=INK)
+    ax.set_xlabel(namer_parameter_label(n), color=INK)
 
 
 def _map_axes(ax, scan: ScanResult, limits: Limits, y_label: str | None) -> tuple[bool, bool]:
@@ -867,8 +876,8 @@ def _map_axes(ax, scan: ScanResult, limits: Limits, y_label: str | None) -> tupl
             ax.yaxis.set_minor_formatter(matplotlib.ticker.NullFormatter())
     ax.set_xlim(*limits.get(nx, (xa[0], xa[-1])))
     ax.set_ylim(*limits.get(ny, (ya[0], ya[-1])))
-    ax.set_xlabel(pretty(nx), color=INK, fontsize=MAP_AXIS_LABEL)
-    ax.set_ylabel(y_label if (ny == TR4R and y_label) else pretty(ny), color=INK, fontsize=MAP_AXIS_LABEL)
+    ax.set_xlabel(namer_parameter_label(nx), color=INK, fontsize=MAP_AXIS_LABEL)
+    ax.set_ylabel(y_label if (ny == TR4R and y_label) else namer_parameter_label(ny), color=INK, fontsize=MAP_AXIS_LABEL)
     ax.tick_params(labelsize=MAP_TICK)
     ax.grid(visible=False, which="both")
     return logx, logy
@@ -908,6 +917,19 @@ def _instability_2d(fig, ax, scan: ScanResult, overlay: ScanResult | None, sm: f
     if bounds:                                 # the stable boundary is the traced curve
         cell = NEAR_CELLS / max(min(len(xa), len(ya)) - 1, 1)
         fields = _traced_boundary(fields, _curve_distance(scan, bounds, Xf, Yf, 2 * cell), [len(xa), len(ya)])
+    cutoff_paths = [_curve_xy(scan, curve) for curve in _curves(scan, CUTOFF_REGION)]
+    if cutoff_paths:
+        grid = np.column_stack([_t(Xf.ravel(), logx), _t(Yf.ravel(), logy)])
+        inside = np.zeros(len(grid), dtype=bool)
+        for path in cutoff_paths:
+            log_path = np.column_stack([_t(path[:, 0], logx), _t(path[:, 1], logy)])
+            inside ^= PlotPath(log_path).contains_points(grid)
+        inside = inside.reshape(Xf.shape)
+        for key in {key for key, *_ in SHADED} | {STABLE_ANY}:
+            if key in fields:
+                fields[key] = np.where(inside, -2 / MAP_GRID, fields[key])
+        path = PlotPath.make_compound_path(*(PlotPath(p, closed=True) for p in cutoff_paths))
+        ax.add_patch(PathPatch(path, facecolor=CUTOFF_GREEN, edgecolor="none", zorder=SHADE_ZORDER + 0.1))
     if colour_map:                             # on a fixed range when given (shared by a run's maps)
         vmin, vmax = color_range if color_range is not None else (None, None)
         ax.pcolormesh(Xf, Yf, Zf, cmap=SEQ, shading="gouraud", rasterized=True, vmin=vmin, vmax=vmax,
@@ -953,13 +975,15 @@ def _metastability_2d(ax, scan: ScanResult, Xf: np.ndarray, Yf: np.ndarray, logx
     unst = fields.get("unstable")
     if scan.lam_low is None or unst is None or not (unst > 0).any():
         return
-    # runs cut short with λ still falling count as unstable; μ_max is where the stable runs end
     lam_min = scan.lam_min if scan.lam_min is not None else np.full(scan.status.shape, np.nan)
-    with np.errstate(invalid="ignore"):
-        mu_max = float(np.nanmax(np.where(scan.status == "stable", scan.mu_stop, np.nan))) \
-            if (scan.status == "stable").any() else float(np.nanmax(scan.mu_stop))
-    V = np.where(scan.status == "unstable", meta_value(scan.lam_low, lam_min, scan.mu_stop, mu_max),
-                 np.nan).astype(float)
+    if scan.searched_regions:
+        values = np.fmin(scan.lam_low, lam_min)
+    else:
+        with np.errstate(invalid="ignore"):
+            mu_max = float(np.nanmax(np.where(scan.status == "stable", scan.mu_stop, np.nan))) \
+                if (scan.status == "stable").any() else float(np.nanmax(scan.mu_stop))
+        values = meta_value(scan.lam_low, lam_min, scan.mu_stop, mu_max)
+    V = np.where(scan.status == "unstable", values, np.nan).astype(float)
     if not np.isfinite(V).any():
         return
     Vf = _refined(scan, V, logx, logy)
@@ -996,11 +1020,11 @@ def _metastability_2d(ax, scan: ScanResult, Xf: np.ndarray, Yf: np.ndarray, logx
 
 def _meta_lines(level: float, low: float | None) -> list[tuple[float, float, float, float]]:
     """The metastability lines: (λ, opacity, line width, label font size). Alone, the meta_lambda
-    line in full; with a second level low, that one faint and the meta_lambda line thin, with a
-    smaller label."""
+    line in full; with a second level low, that one in full too (black, dash-dotted) and the
+    meta_lambda line thin, with a smaller label."""
     if low is None:
         return [(level, 1.0, META_LINE_LW, LINE_LABEL)]
-    return [(level, 1.0, META_THIN_LW, META_SMALL), (low, META_FAINT, META_LINE_LW, LINE_LABEL)]
+    return [(level, 1.0, META_THIN_LW, META_SMALL), (low, 1.0, META_LINE_LW, LINE_LABEL)]
 
 
 def _meta_bands(lo: float, hi: float, level: float, low: float | None) -> tuple[list[float], list]:

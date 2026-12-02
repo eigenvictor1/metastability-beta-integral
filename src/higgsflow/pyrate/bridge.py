@@ -154,7 +154,7 @@ def run_pyrate(model: Model, loops: int = 2, pyrate_dir=None, timeout: int = 180
     out = (tmp / "out").resolve()
     cmd = [sys.executable, str(exe), "-m", str(mfile), "-l", str(loops), "-res", str(out),
            "-no-tex", "-no-math", "-no-cpp", "-py", "--RealBasis", "None"]
-    log.info("running PyR@TE on %s", mfile.name)
+    log.debug("running PyR@TE on %s", mfile.name)
     proc = subprocess.run(cmd, cwd=str(exe.parent), stdin=subprocess.DEVNULL,
                           capture_output=True, text=True, timeout=timeout, check=False)
     rges = list(out.glob("*/PythonOutput/RGEs.py"))

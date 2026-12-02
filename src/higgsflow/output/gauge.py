@@ -24,7 +24,7 @@ from ..running.gauge import GAUGE, GaugeRunning, gauge_coefficients, one_loop_ga
 from ..running.gauge_band import GaugeBand, two_loop_gauge_running
 from ..settings import PLOT_DPI
 from ..theory import couplings as cp
-from ..theory.model import latex_symbol
+from ..theory.model import namer_latex_symbol
 from .layout import backup_files, write_json
 from .plots import INK, INK2, _style
 
@@ -117,7 +117,7 @@ def plot_gauge_models(models: list[tuple[str, GaugeRunning, GaugeBand | None]], 
                         ax.plot(run.mu[-1], run.g[name][-1], "x", color=colour, ms=6, mew=1.5)
             for mass in thresholds:
                 ax.axvline(mass, color=INK2, ls=(0, (2, 3)), lw=0.8)
-            symbol = cp.latex(name).strip("$")
+            symbol = cp.namer_coupling_label(name).strip("$")
             ax.set(xscale="log", yscale="log", xlim=(plot_start, plot_end))
             powers = np.arange(np.ceil(np.log10(plot_start)), np.floor(np.log10(plot_end)) + 1, 2)
             ticks = np.unique(np.r_[plot_start, 10.0**powers, plot_end])
@@ -161,7 +161,7 @@ def plot_gauge_models(models: list[tuple[str, GaugeRunning, GaugeBand | None]], 
             # Matplotlib fills columns first; reorder to display Table 2 row by row.
             ordered = [padded[row * columns + column] for column in range(columns) for row in range(rows)]
             group_handles = [by_label[label] if label else Line2D([], [], color="none") for label in ordered]
-            group_labels = [f"${latex_symbol(label)}$" if label else "" for label in ordered]
+            group_labels = [f"${namer_latex_symbol(label)}$" if label else "" for label in ordered]
             group_legends.append(fig.legend(
                 group_handles, group_labels, ncol=columns, columnspacing=1.8,
                 title=heading, title_fontsize=13, alignment="left",
@@ -399,8 +399,10 @@ def _segments_hit_box(starts, finishes, box):
     return ~outside & (np.maximum(enter, 0) <= np.minimum(leave, 1))
 
 
-def _label_gauge_curves(ax, lines, keys, arrays, paths, *, spread_labels: bool = False) -> None:
-    """Label every model/group on one line, with noncrossing, short leaders."""
+def _label_gauge_curves(ax, lines, keys, arrays, paths, *, spread_labels: bool = False,
+                        size: float = 14) -> None:
+    """Label every model/group on one line, with noncrossing, short leaders. size: label font
+    size (pt); the label offsets and the shortest leader scale with it."""
     sm = next((line for line in ax.lines if line.get_label() == "SM"), None)
     if sm is not None:
         sx, sy = map(np.asarray, sm.get_data())
@@ -457,9 +459,9 @@ def _label_gauge_curves(ax, lines, keys, arrays, paths, *, spread_labels: bool =
         words = []
         for j, i in enumerate(members):
             if j:
-                words.append(TextArea(",", textprops={"color": INK2, "size": 14}))
-            symbol = r"\mathrm{SM}" if lines[i].get_label() == "SM" else latex_symbol(lines[i].get_label())
-            words.append(TextArea(f"${symbol}$", textprops={"color": lines[i].get_color(), "size": 14}))
+                words.append(TextArea(",", textprops={"color": INK2, "size": size}))
+            symbol = r"\mathrm{SM}" if lines[i].get_label() == "SM" else namer_latex_symbol(lines[i].get_label())
+            words.append(TextArea(f"${symbol}$", textprops={"color": lines[i].get_color(), "size": size}))
         text = HPacker(children=words, align="baseline", pad=0, sep=2)
         annotation = AnnotationBbox(
             text, label["targets"][0], xybox=(0.5, 0.5), xycoords="data", boxcoords=ax.transAxes,
@@ -473,11 +475,12 @@ def _label_gauge_curves(ax, lines, keys, arrays, paths, *, spread_labels: bool =
         contains_sm = any(lines[i] is sm for i in members)
         candidates = []
         scale = ax.figure.dpi / 72
-        minimum_leader = 22 * scale  # leaves at least 18 pt after arrow-end shrinking
-        dx = np.r_[0, -(width / 2 + np.array([12, 30, 50, 75]) * scale),
-                   width / 2 + np.array([12, 30, 50, 75]) * scale]
+        offset = scale * size / 14       # label offsets, in pixels per point at size 14
+        minimum_leader = 22 * offset  # leaves at least 18 pt after arrow-end shrinking
+        dx = np.r_[0, -(width / 2 + np.array([12, 30, 50, 75]) * offset),
+                   width / 2 + np.array([12, 30, 50, 75]) * offset]
         steps = np.array([24, 40, 60, 85, 120, 160, 210]) if spread_labels else np.array([24, 40, 60, 85])
-        dy = np.r_[-(height / 2 + steps * scale), height / 2 + steps * scale]
+        dy = np.r_[-(height / 2 + steps * offset), height / 2 + steps * offset]
         offsets = np.array(np.meshgrid(dx, dy)).reshape(2, -1).T
         for target in label["targets"]:
             target_display = ax.transData.transform(target)
@@ -635,30 +638,30 @@ def write_gauge_study(study: Study, out: str | Path | None = None, *, M: float |
     Set two_loop=False for the fast analytic one-loop plots alone.
     """
     from ..pipeline import betas_text, fixed_text
-    from ..study import _header, _report
+    from ..batch_runner import _header, _report
 
     out = Path(out) if out is not None else results_root() / study.name / "gauge-running"
     specs = study.specs()
-    labels = [s.model.label() for s in specs]
+    labels = [s.model.namer_label() for s in specs]
     if len(set(labels)) != len(labels):
         raise ValueError("gauge-running requires distinct model names/labels")
-    log.info("results folder: %s", short(out))
+    log.debug("results folder: %s", short(out))
     if two_loop:
         for line in dict.fromkeys(betas_text(replace(s, betas=beta_source, loops=2)) for s in specs):
-            log.info("%s", line)
+            log.debug("%s", line)
     else:
-        log.info("beta functions: analytic, 1-loop, continuous matching at mass thresholds")
+        log.debug("beta functions: analytic, 1-loop, continuous matching at mass thresholds")
     out.mkdir(parents=True, exist_ok=True)
     summary = []
     plot_models = []
     for i, spec in enumerate(specs, 1):
         started = time.time()
-        label = spec.model.label()
+        label = spec.model.namer_label()
         _header(i, len(specs), label)
         if two_loop:
             log.info("Yukawa couplings: %s", "; ".join(spec.model.yukawa_invariants()))
         for line in fixed_text(spec.model):
-            log.info("%s", line)
+            log.debug("%s", line)
         mass = float(M if M is not None else spec.fixed.get("M", spec.M))
         upper = (mu_max if mu_max is not None
                  else float(study.entries[i - 1].get("numerics", {}).get("mu_max", 1e18)))
@@ -673,13 +676,13 @@ def write_gauge_study(study: Study, out: str | Path | None = None, *, M: float |
         names = [f"{stem}.{ext}" for ext in ("pdf", "png", "csv")]
         names += [f"{stem}-{kind}.csv" for kind in ("two-loop", "two-loop-samples")]
         if backup_files(out, names):
-            log.info("%s: old plots moved to backup/", label)
+            log.debug("%s: old plots moved to backup/", label)
         plot_models.append((label, run, band))
         with (out / f"{stem}.csv").open("w", newline="", encoding="utf-8") as fh:
             writer = csv.writer(fh)
             writer.writerow(["mu_GeV", *GAUGE, *(f"{g}_SM" for g in GAUGE)])
             writer.writerows(zip(run.mu, *(run.g[g] for g in GAUGE), *(run.sm[g] for g in GAUGE)))
-        summary.append({"model": spec.model.label(), "M_GeV": mass, "loops": 1,
+        summary.append({"model": spec.model.namer_label(), "M_GeV": mass, "loops": 1,
                         "g1_normalisation": "SM (g1 = g')", "sm_inputs": spec.inputs.as_dict(),
                         "mu_min_GeV": float(run.mu[0]), "mu_max_GeV": run.mu_max,
                         "mu_stop_GeV": float(run.mu[-1]),
@@ -706,7 +709,7 @@ def write_gauge_study(study: Study, out: str | Path | None = None, *, M: float |
     finally:
         plt.close(fig)
     if backup_files(out, ["summary.json"]):
-        log.info("old summary moved to backup/")
+        log.debug("old summary moved to backup/")
     write_json(out / "summary.json", summary)
     log.info("done: %d ok, 0 failed -> %s", len(specs), short(out / "summary.json"))
     return out

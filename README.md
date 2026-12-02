@@ -46,18 +46,18 @@ scan; with more, each core takes whole models. A long scan logs its progress eve
 From Python: `examples/scripted_scan.py` analyses one model, and
 `examples/generated_models.py` generates models from a rule and runs them like a file.
 
-### Two-loop metastability contour
+### Two-loop stability contour
 
 ```powershell
-higgsflow metastability models\mixed.json --workers 4
-higgsflow metastability models\mixed.json --only N Sigma
+higgsflow stability models\mixed.json --workers 4
+higgsflow stability models\mixed.json --only N Sigma
 ```
 
 The command overlays the lines where the lowest Higgs quartic reaches `-0.08` for
-all models in the file. The combined plot is saved to `results/<study>/metastability.pdf`.
+all models in the file. The combined plot is saved to `results/<study>/stability.pdf`.
 Use `--only` to select one or more models by label. A single-model plot is saved to
-`results/<study>/metastability-<model>.pdf`. An overlay of a subset is saved to
-`results/<study>/metastability-selected.pdf`. Use `--out` for a different plot
+`results/<study>/stability-<model>.pdf`. An overlay of a subset is saved to
+`results/<study>/stability-selected.pdf`. Use `--out` for a different plot
 path and `--level` for a different quartic.
 The model's scan must vary `M` and one new Yukawa or linked combination. The
 positive values of that Yukawa parameter must give an increasing trace norm,
@@ -65,11 +65,20 @@ which is the fourth root of the new-Yukawa quartic trace at `M`.
 
 The command uses the native two-loop beta functions and the model's matching settings.
 It checks interior minima, thresholds and the UV endpoint set by `numerics.mu_max`.
-Points along the contour must reach that endpoint perturbatively. The scan grid
-locates candidate branches, which are then refined by solving the RGEs at new
-points. Increase the grid resolution if a narrow branch is missed.
+A point counts on the contour if its running reaches that endpoint perturbatively, or if it stops
+earlier (a coupling becomes non-perturbative, e.g. a gauge Landau pole) with the lowest λ at a
+resolved minimum at least a factor 10 in μ below the stop. A point where λ is negative and still falling where the
+running ended (no β_λ = 0 before the end) counts as unstable, however small |λ| is there. The
+boundary is then either λ_min = level or the line where λ's minimum leaves the running range; it
+is drawn dashed where it is the latter. At each mass of
+the `M` grid the contour is solved for in the Yukawa parameter: chains of masses run
+in parallel, the first mass of each chain samples the whole Yukawa range for every
+crossing (12 samples, then Brent's method), and the next masses follow each crossing
+from the previous one (about five runs each). The Yukawa grid sets only the range.
+A branch that appears inside a chain is found at the next mass where sampling starts,
+so add `M` points if one starts too late.
 
-From Python, call `higgsflow.output.metastability.plot_metastability(spec, path)`
+From Python, call `higgsflow.output.stability.plot_stability(spec, path)`
 with one `RunSpec`. It returns the connected curves with masses in GeV, Yukawa
 coordinates in the trace norm, and `aux = log10(mu_* / GeV)`.
 
@@ -254,8 +263,7 @@ Each run (one JSON file) gets its own folder, named after the file's `"name"`
 In 2D scans over M and one Yukawa parameter, the lines of the maps are not interpolated
 between grid points but traced with runs placed on them (`running/curves.py`):
 
-* the stable boundary, λ_low = 0 (λ_low: the lowest λ along the running, < 0 exactly when λ
-  crosses zero), the metastability line λ_low = −0.06, and every integer contour of log10 μ_I;
+* every integer contour of log10 μ_I;
 * each connected piece of a curve is seeded from the grid, moved onto the curve by a root
   search and followed in both directions by predictor–corrector continuation: a step along
   the tangent, then Brent's method along the normal (tolerance 2·10⁻⁵ of the plot), with the
@@ -264,7 +272,20 @@ between grid points but traced with runs placed on them (`running/curves.py`):
   ends at the point of the traced boundary where log10 μ_min equals its level.
 
 The pieces are traced in parallel; it costs roughly 150–250 runs per curve; the points are in
-`data/curves.csv`. The maps draw only traced curves: `"numerics": {"trace_curves": false}`
+`data/curves.csv`.
+
+The stable boundary (lowest λ = 0; lowest λ: min(λ_low, λ_min)), the metastability lines
+(λ_min = `meta_lambda`, and `meta_lambda_low`, only where λ has a minimum before the running
+stops and it is the lowest λ: a run cut short while λ is still falling gives no point on them,
+so they do not run along the edge of the non-perturbative region) and the dark-green early-cutoff region (the
+running stops below μ_max, λ has no stationary minimum and the lowest λ is negative but
+still above the lowest metastability level: it overlaps neither the unstable nor the stable and
+non-perturbative regions) are found as roots in y at fixed M with Brent's method, as for the
+stability contours (`running/regions.py`): at every grid mass, bracketed by the grid points;
+followed into 3 extra masses per grid cell; where a region starts, ends, splits or merges
+between two grid masses, one more mass is sampled and the end is placed by Brent's method along
+M (a narrow region the grid points miss is carried on to the next grid masses). Tolerance 10⁻⁵
+of the plot. The maps draw only traced curves: `"numerics": {"trace_curves": false}`
 gives maps without contours.
 
 Where the one-loop threshold correction moves λ at M by more than 1 (|λ_full(M) − λ_SM(M)| >
@@ -340,6 +361,7 @@ src/higgsflow/
   pyrate/    install.py        pinned PyR@TE download
              bridge.py         Model -> PyR@TE model file -> parsed BetaSystem
              compare.py        normalization map and coefficient comparison
+  sm_inputs.py                 the physical inputs: SM masses, α_s(M_Z) (PDG 2026), Planck mass
   running/   boundary.py       SM MS-bar couplings at M_t (Buttazzo et al.)
              gauge.py          analytic one-loop g1, g2, g3 with mass thresholds and a common stop
              gauge_band.py     coupled two-loop running and the envelope over new Yukawa inputs
@@ -352,7 +374,7 @@ src/higgsflow/
   config.py    JSON -> Study (list of RunSpec)   cli.py  `higgsflow` command
   settings.py  numerical settings (tolerances, grids, plot resolution)
   pipeline.py  run_analysis(): betas -> examples + scan -> results (one model)
-  study.py     run_study(): every model of a file, in parallel -> results/<run>/summary.csv
+  batch_runner.py  run_study(): run every model in a study -> results/<run>/summary.csv
 ```
 
 Extending it:
@@ -379,7 +401,8 @@ python3 -m pre_commit install     # once: run ruff, mypy and the fast tests on e
   normalized to max|entry| = 1 per gauge factor. In the SM, only y_t is kept.
 * β_x = Σ_L β_x^(L)/(16π²)^L, with L = 1, 2.
 * Boundary conditions: NNLO MS-bar fits at μ = M_t from Buttazzo et al., arXiv:1307.3536.
-  Defaults: M_t = 172.57, M_h = 125.20, M_W = 80.3692 GeV, α_s(M_Z) = 0.1180.
+  Defaults (PDG 2026, in sm_inputs.py): M_t = 172.60, M_h = 125.13, M_W = 80.3625 GeV,
+  α_s(M_Z) = 0.1180.
 * One common threshold M: the SM runs below M; above it, the new fields run. The new
   Yukawas are set at μ = M. All new fermions get mass M: vector-like pairs a Dirac
   mass, real representations a Majorana mass.

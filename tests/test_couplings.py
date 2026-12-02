@@ -20,7 +20,7 @@ def test_new_yukawa_and_order():
     assert name == "yLNc"
     assert cp.new_yukawa_name("N_1", "L_3", False) == "yN1L3"
     c = cp.get(name)
-    assert c.kind == "yukawa" and not c.sm and cp.latex(name) == r"$y_{\mathrm{LNc}}$"
+    assert c.kind == "yukawa" and not c.sm and cp.namer_coupling_label(name) == r"$y_{\mathrm{LNc}}$"
     assert not cp.is_new_yukawa("y") and not cp.is_new_yukawa("yt")
     assert cp.ordered(["yt", name]) == ["g1", "g2", "g3", "yt", name, "lam"]
 

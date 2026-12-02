@@ -24,7 +24,7 @@ def test_single_model_file():
     study = config.load(DATA / "vll_doublet_singlet.json")
     assert study.name == "vll_doublet_singlet" and study.workers is None
     (spec,) = study.specs()
-    assert spec.model.label() == "VLL_doublet_singlet"
+    assert spec.model.namer_label() == "VLL_doublet_singlet"
     assert spec.model.new_yukawa_names() == ["yL4N", "yL4cNc"]
     assert np.isclose(spec.scan["M"][-1], 1e8) and len(spec.scan["y"]) == 26
     assert spec.betas == "both"
@@ -32,7 +32,7 @@ def test_single_model_file():
 
 def test_unnamed_label():
     (spec,) = config.load(DATA / "real_triplet.json").specs()
-    assert spec.model.label() == "(1,2,-1_2)+(1,2,1_2)+(1,3,0)"
+    assert spec.model.namer_label() == "(1,2,-1_2)+(1,2,1_2)+(1,3,0)"
     assert spec.fixed == {"M": 2e3}
 
 
@@ -42,7 +42,7 @@ def test_defaults_are_merged():
     assert len(specs) == 5 and study.name == "five_models"
     assert specs[0].fixed == {"M": 1e3} and specs[3].fixed == {"M": 2e3}
     assert specs[4].plots is True and specs[0].plots is False
-    assert specs[2].model.label() == "(1,2,-1_2)+(1,2,1_2)+(1,3,-1)+(1,3,1)"
+    assert specs[2].model.namer_label() == "(1,2,-1_2)+(1,2,1_2)+(1,3,-1)+(1,3,1)"
 
 
 def test_models_list_required():
@@ -111,10 +111,10 @@ def test_run_many_models(tmp_path, monkeypatch):
     assert not list((tmp_path / "t").glob("*.pdf"))
 
 
-def test_metastability_overlays_all_models(tmp_path, monkeypatch, caplog):
+def test_stability_overlays_all_models(tmp_path, monkeypatch, caplog):
     from matplotlib.figure import Figure
 
-    from higgsflow.output import metastability
+    from higgsflow.output import stability
     from higgsflow.running.curves import Curve
 
     monkeypatch.setenv("HIGGSFLOW_RESULTS", str(tmp_path))
@@ -124,21 +124,21 @@ def test_metastability_overlays_all_models(tmp_path, monkeypatch, caplog):
 
     def contour(spec, level):
         assert spec.loops == 2 and spec.betas == "native"
-        y = 0.4 if spec.model.label() == "N" else 0.5
+        y = 0.4 if spec.model.namer_label() == "N" else 0.5
         curve = Curve("quartic_level", level, np.array([y, y]), np.array([1e3, 1e4]), np.array([19., 19.]))
-        return metastability._Contour(spec.model, [curve], (1e3, 1e4), (0.2, 0.6))
+        return stability._Contour(spec.model, [curve], (1e3, 1e4), (0.2, 0.6))
 
     def savefig(figure, path, **_):
-        assert path == tmp_path / "s" / "metastability.pdf"
+        assert path == tmp_path / "s" / "stability.pdf"
         (ax,) = figure.axes
-        assert [line.get_label() for line in ax.lines] == ["$N$", r"$\Sigma$"]
+        assert [line.get_label() for line in ax.lines] == ["N", "Sigma"]
         path.touch()
 
-    monkeypatch.setattr(metastability, "_compute_contour", contour)
+    monkeypatch.setattr(stability, "_compute_contour", contour)
     monkeypatch.setattr(Figure, "savefig", savefig)
     with caplog.at_level("INFO"):
-        assert main(["metastability", str(f)]) == 0
-    assert (tmp_path / "s" / "metastability.pdf").exists()
+        assert main(["stability", str(f)]) == 0
+    assert (tmp_path / "s" / "stability.pdf").exists()
     assert "[1/2] N done" in caplog.text
     assert "[2/2] Sigma done" in caplog.text
     assert "done: 2 ok, 0 failed" in caplog.text

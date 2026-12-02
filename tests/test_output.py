@@ -9,8 +9,8 @@ from higgsflow.theory.model import Model
 def test_label_from_reps():
     m = Model()
     m.add(W("L4", "1", 2, "-1/2"), W("N", "1", 1, 0, copies=2))
-    assert m.label() == "2x(1,1,0)+(1,2,-1_2)"
-    assert Model(name="my model").label() == "my_model"
+    assert m.namer_label() == "2x(1,1,0)+(1,2,-1_2)"
+    assert Model(name="my model").namer_label() == "my_model"
 
 
 def test_backup(tmp_path):

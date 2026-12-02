@@ -147,7 +147,8 @@ def write_boundaries_csv(path: Path, scan) -> None:
 def write_curves_csv(path: Path, scan) -> None:
     """The curves traced point by point (running/curves.py): one row per point, with the curve
     number, its kind ('lam_low': λ_low = level, i.e. the stable boundary at 0 and the
-    metastability line; 'mu_I': log10(μ_I/GeV) = level) and why it ends at each side."""
+    metastability line; 'mu_I': log10(μ_I/GeV) = level; 'cutoff_region': a closed ring
+    bounding dark-green shading) and why it ends at each side."""
     curves = getattr(scan, "curves", None)
     if not curves:
         return

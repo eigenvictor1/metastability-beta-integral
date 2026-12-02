@@ -13,8 +13,9 @@ from scipy.integrate import solve_ivp
 
 from higgsflow.cli import main
 from higgsflow.output.gauge import _stripe_overlaps
-from higgsflow.running.boundary import M_PLANCK, SMInputs
+from higgsflow.running.boundary import SMInputs
 from higgsflow.running.gauge import GAUGE, gauge_coefficients, one_loop_gauge_running, one_loop_overlap_keys
+from higgsflow.sm_inputs import M_PLANCK
 from higgsflow.theory.model import Model
 
 
